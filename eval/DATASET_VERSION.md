@@ -5,7 +5,7 @@ A small, human-curated benchmark for evaluating runtime monitoring policies over
 
 ## How to use
 - File: eval/dataset.jsonl
-- Run: python eval/run_eval.py
+- Run (from the repository root): python -m eval.run_eval --dataset eval/dataset.jsonl
 
 ## Version policy
 - v1.x: same schema, may add new episodes

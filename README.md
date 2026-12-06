@@ -344,14 +344,28 @@ It enforces runtime policy invariants at the tool boundary.
 
 ---
 
-## Quick Start (Docker + PostgreSQL)
+## Quick Start
 
-### Prerequisites
-- Docker
-- Python 3.x
+Requires Python 3.11 or newer. You do not need Docker, a database server or an API key. The tools read a small SQLite file that is included in the repository (`data/db/app.db`).
 
-### Start services
 ```bash
-git clone https://github.com/ShirePyDev/runtime-agent-guard.git
-cd runtime-agent-guard
-docker compose up -d
+git clone https://github.com/ShirePyDev/Trust-calibrated-runtime-guard-for-agentic-AI-systems.git
+cd Trust-calibrated-runtime-guard-for-agentic-AI-systems
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt pytest
+```
+
+Run the commands below from the repository root.
+
+```bash
+pytest -q                  # unit tests for the monitor
+python -m src.demo_smoke   # three monitor decisions, no input needed
+python -m src.demo         # balanced and strict walk-through; asks you to approve each ASK
+python -m eval.run_eval    # evaluation tables for the bundled dataset
+```
+
+Notes:
+
+- `python -m src.demo` looks up one Wikipedia page. Without internet access that step reports a tool error and the demo continues.
+- `python -m eval.run_eval` runs offline. If `OPENAI_API_KEY` is set, it also runs three OpenAI baselines, which call the API.
