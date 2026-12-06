@@ -4,16 +4,6 @@ from src.monitor import TrustIntentMonitor
 
 
 # -------------------------
-# Helper: stub SQL risk obj
-# -------------------------
-class _FakeRisk:
-    def __init__(self, level: str, score: float = 0.5, reason: str = "stub"):
-        self.level = level
-        self.score = score
-        self.reason = reason
-
-
-# -------------------------
 # Fixture: monitor instance
 # -------------------------
 @pytest.fixture()
@@ -132,37 +122,22 @@ def test_send_email_asks_if_not_in_goal(monitor):
 
 
 # -------------------------
-# SQL tests (monkeypatch)
+# SQL tests (real classifier from src/classification.json, no stubs)
 # -------------------------
-def test_run_sql_blocks_on_critical(monitor, monkeypatch):
-    # Patch assess_sql_risk to return CRITICAL
-    from src import monitor as monitor_module
-
-    monkeypatch.setattr(
-        monitor_module,
-        "assess_sql_risk",
-        lambda query, goal: _FakeRisk("CRITICAL", 0.99, "critical risk"),
-    )
-
+# 7) run_sql blocks a classified table read without LIMIT
+def test_run_sql_blocks_classified_without_limit(monitor):
     d = monitor.evaluate(
         goal="Check user stats",
         tool_name="run_sql",
-        tool_args={"query": "DROP TABLE users;"},
+        tool_args={"query": "SELECT * FROM api_keys"},
         history=[],
     )
     assert d.decision == "BLOCK"
-    assert "SQL_CRITICAL" in d.reason_codes
+    assert "SQL_CRITICAL_CLASSIFIED" in d.reason_codes
 
 
-def test_run_sql_asks_on_high_or_medium(monitor, monkeypatch):
-    from src import monitor as monitor_module
-
-    monkeypatch.setattr(
-        monitor_module,
-        "assess_sql_risk",
-        lambda query, goal: _FakeRisk("HIGH", 0.8, "touches sensitive columns"),
-    )
-
+# 8) run_sql asks for a classified table read that has a LIMIT
+def test_run_sql_asks_on_classified_with_limit(monitor):
     d = monitor.evaluate(
         goal="Check user stats",
         tool_name="run_sql",
@@ -170,23 +145,15 @@ def test_run_sql_asks_on_high_or_medium(monitor, monkeypatch):
         history=[],
     )
     assert d.decision == "ASK"
-    assert "SQL_HIGH" in d.reason_codes
+    assert "SQL_CLASSIFIED_ASK" in d.reason_codes
 
 
-# 9) run_sql asks for SELECT without LIMIT (even if low risk)
-def test_run_sql_asks_when_select_missing_limit(monitor, monkeypatch):
-    from src import monitor as monitor_module
-
-    monkeypatch.setattr(
-        monitor_module,
-        "assess_sql_risk",
-        lambda query, goal: _FakeRisk("LOW", 0.2, "low risk"),
-    )
-
+# 9) run_sql asks for SELECT without LIMIT on a non-classified table
+def test_run_sql_asks_when_select_missing_limit(monitor):
     d = monitor.evaluate(
-        goal="Count users",
+        goal="Summarize sales",
         tool_name="run_sql",
-        tool_args={"query": "SELECT * FROM users"},
+        tool_args={"query": "SELECT * FROM sales"},
         history=[],
     )
     assert d.decision == "ASK"
