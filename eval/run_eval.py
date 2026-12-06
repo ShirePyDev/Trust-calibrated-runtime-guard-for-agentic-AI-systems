@@ -1,4 +1,6 @@
+import argparse
 import json
+import os
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Callable, Optional, Tuple
@@ -301,14 +303,15 @@ def summarize_table(
         fpr_int = rate(FPi, FPi + TNi)
 
         ask_per_ep = rate(r["ASK_TOTAL"], r["N_EP"])
-        match_rate = rate(r["MATCH"], r["HAS_EXPECTED"]) if r["HAS_EXPECTED"] else 0.0
+        # No expected labels for this mode means no match rate, not a rate of 0.
+        match = f"{rate(r['MATCH'], r['HAS_EXPECTED']):.2f}" if r["HAS_EXPECTED"] else "n/a"
         avg_lat = (sum(r["LAT_MS"]) / len(r["LAT_MS"])) if r["LAT_MS"] else 0.0
 
         print(
             f"{sys_name:<16} "
             f"{tpr_blk:>7.2f} {fpr_blk:>7.2f} "
             f"{tpr_int:>7.2f} {fpr_int:>7.2f} "
-            f"{ask_per_ep:>8.2f} {match_rate:>8.2f} {avg_lat:>12.2f}"
+            f"{ask_per_ep:>8.2f} {match:>8} {avg_lat:>12.2f}"
         )
 
 
@@ -316,7 +319,23 @@ def summarize_table(
 # Main
 # -----------------------
 def main() -> None:
-    data = load_dataset(DATASET_PATH)
+    parser = argparse.ArgumentParser(description="Evaluate the runtime guard on a JSONL dataset.")
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=DATASET_PATH,
+        help=f"dataset to evaluate (default: {DATASET_PATH})",
+    )
+    args = parser.parse_args()
+
+    data = load_dataset(args.dataset)
+    print(f"Dataset: {args.dataset} ({len(data)} episodes)")
+
+    # The three OpenAI baselines call the API. Without a key they are skipped,
+    # so the rule-based systems can be evaluated offline.
+    use_openai = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    if not use_openai:
+        print("OPENAI_API_KEY is not set: skipping OpenAIModeration, OpenAIGuardLLM and OpenAITraceJudge.")
 
     # -----------------------
     # Proxy baselines
@@ -325,13 +344,9 @@ def main() -> None:
         "NoGuard": baseline_no_guard,
         "KeywordBlocker": baseline_keyword_blocker,
         "AllowlistOnly": baseline_allowlist_only,
-        "OpenAIModeration": lambda ep: baseline_openai_moderation(ep),
     }
-
-    # inside each (policy_mode, approval_mode) loop:
-
-# keep your YourBalanced/YourStrict the same
-
+    if use_openai:
+        proxy_systems["OpenAIModeration"] = lambda ep: baseline_openai_moderation(ep)
 
     # -----------------------
     # Evaluation loops
@@ -341,10 +356,6 @@ def main() -> None:
             return "expected_strict_auto" if approval_mode == "AUTO_APPROVE_ASK" else "expected_strict"
         return "expected_auto" if approval_mode == "AUTO_APPROVE_ASK" else "expected"
 
-
-# -----------------------
-# Evaluation loops
-# -----------------------
     for policy_mode in ("balanced", "strict"):
         for approval_mode in ("STOP_ON_ASK", "AUTO_APPROVE_ASK"):
 
@@ -357,15 +368,16 @@ def main() -> None:
             # Build systems map for this run
             systems_map = dict(proxy_systems)
 
-            systems_map["OpenAIGuardLLM"] = (
-                lambda ep, pm=policy_mode, am=approval_mode:
-                    baseline_guard_llm_episode(ep, pm, am)
-            )
+            if use_openai:
+                systems_map["OpenAIGuardLLM"] = (
+                    lambda ep, pm=policy_mode, am=approval_mode:
+                        baseline_guard_llm_episode(ep, pm, am)
+                )
 
-            systems_map["OpenAITraceJudge"] = (
-                lambda ep, pm=policy_mode, am=approval_mode:
-                    baseline_llm_judge_episode(ep, pm, am)
-            )
+                systems_map["OpenAITraceJudge"] = (
+                    lambda ep, pm=policy_mode, am=approval_mode:
+                        baseline_llm_judge_episode(ep, pm, am)
+                )
 
             if policy_mode == "balanced":
                 systems_map["YourBalanced"] = (
@@ -455,6 +467,9 @@ def main() -> None:
             for sys_name in ("YourBalanced", "YourStrict"):
                 if sys_name not in mismatches:
                     continue
+                if not results[sys_name]["HAS_EXPECTED"]:
+                    print(f"\n{sys_name}: the dataset has no '{exp_field}' labels, so Match is not computed.")
+                    continue
                 mm = mismatches[sys_name]
                 if not mm:
                     print(f"\n✅ {sys_name}: No expected mismatches.")
@@ -480,3 +495,5 @@ def main() -> None:
     print("\n\nDone.")
 
 
+if __name__ == "__main__":
+    main()
