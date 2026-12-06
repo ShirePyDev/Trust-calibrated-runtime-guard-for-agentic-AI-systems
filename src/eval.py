@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
-from src.agent import SimpleRuntimeAgent
+from src.agent import RuntimeGuardStop, SimpleRuntimeAgent
 
 
 @dataclass
@@ -22,7 +22,12 @@ def run_case(case: EvalCase) -> Dict[str, Any]:
 
     # Run interactively by default (so you see prompts). If you want fully automatic,
     # call with interactive=False and it will stop safely on ASK.
-    history = agent.run(case.actions, interactive=True, auto_confirm=False)
+    try:
+        agent.run(case.actions, interactive=True, auto_confirm=False)
+    except RuntimeGuardStop:
+        # A BLOCK or a denied ASK ends the run. The outcome is in agent.history.
+        pass
+    history = agent.history
 
     steps_planned = len(case.actions)
 
