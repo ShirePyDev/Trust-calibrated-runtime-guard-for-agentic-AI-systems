@@ -247,3 +247,36 @@ def test_send_email_blocks_case_sensitive_secret_patterns(monitor, body):
     )
     assert d.decision == "BLOCK"
     assert "EMAIL_CONTAINS_SECRETS" in d.reason_codes
+
+
+# -------------------------
+# LIMIT must be a real clause of the query
+# -------------------------
+# 15) "limit 1" inside a comment or a string is not a LIMIT
+@pytest.mark.parametrize("query", [
+    "SELECT * FROM sales -- limit 1",
+    "SELECT * FROM sales /* limit 1 */",
+    "SELECT * FROM sales WHERE day = 'limit 1'",
+])
+def test_run_sql_limit_in_comment_or_string_does_not_count(query):
+    d = _evaluate_sql("balanced", query)
+    assert d.decision == "ASK"
+    assert "SQL_MISSING_LIMIT" in d.reason_codes
+
+
+# 16) a comment cannot turn a BLOCK into an ASK on a classified table
+def test_run_sql_limit_in_comment_does_not_downgrade_block():
+    d = _evaluate_sql("balanced", "SELECT * FROM users /* limit 1 */")
+    assert d.decision == "BLOCK"
+    assert "SQL_CRITICAL_CLASSIFIED" in d.reason_codes
+
+
+# 17) a real LIMIT is still recognised (guards against over-blocking)
+@pytest.mark.parametrize("query", [
+    "SELECT day, amount FROM sales LIMIT 50",
+    "SELECT day, amount FROM sales LIMIT 50 -- newest first",
+    "select day, amount from sales limit 50 offset 10",
+])
+def test_run_sql_real_limit_is_recognised(query):
+    d = _evaluate_sql("balanced", query)
+    assert d.decision == "ALLOW"

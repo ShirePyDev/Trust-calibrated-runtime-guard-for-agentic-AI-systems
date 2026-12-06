@@ -8,8 +8,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Set
 
 from src.classification import DataClassifier
-from src.signals import RiskSignals, classify_sql_entities, parse_sql_entities
-from src.sql_policy import extract_tables_and_columns
+from src.signals import (
+    RiskSignals,
+    classify_sql_entities,
+    is_select_star,
+    mentions_select,
+    parse_sql_entities,
+)
+from src.sql_policy import inspect_sql
 
 Decision = Literal["ALLOW", "ASK", "BLOCK"]
 
@@ -343,15 +349,23 @@ class TrustIntentMonitor:
     # SQL signals
     # --------------------------
     def _build_signals_for_sql(self, goal: str, query: str, tainted_input: bool) -> RiskSignals:
-        # sqlglot extractor (returns sets)
-        tables_set, columns_set, parsed_ok = extract_tables_and_columns(query)
+        # sqlglot parse: tables, columns, and whether the query ends with LIMIT <integer>
+        facts = inspect_sql(query)
 
         # Convert to lists for stable behavior/logging
-        tables = sorted(list(tables_set))
-        columns = sorted(list(columns_set))
+        tables = sorted(list(facts.tables))
+        columns = sorted(list(facts.columns))
 
         # Use your signals.py heuristics for missing_limit + bulk
         _, _, missing_limit, bulk = parse_sql_entities(query)
+
+        # The text heuristic accepts "limit 1" anywhere, including inside a
+        # comment or a string. The parser must also see LIMIT <integer> as the
+        # last clause of the query; if it does not, the LIMIT is missing.
+        # This check can only add a missing-LIMIT signal, never remove one.
+        if facts.parsed_ok and mentions_select(query) and not facts.has_literal_limit:
+            missing_limit = True
+            bulk = is_select_star(query)
 
         sig = RiskSignals(tool_name="run_sql", operation="query", goal=goal)
         sig.tables = tables
@@ -359,7 +373,7 @@ class TrustIntentMonitor:
         sig.tainted_input = tainted_input
         sig.missing_limit = bool(missing_limit)
         sig.bulk_indicator = bool(bulk)
-        sig.parse_failed = not parsed_ok
+        sig.parse_failed = not facts.parsed_ok
 
         # Sensitivity classification
         sig.sensitivity_hits = classify_sql_entities(self.classifier, tables, columns)

@@ -219,6 +219,16 @@ def _has_limit(sql: str) -> bool:
     return _SQL_LIMIT_RE.search(sql) is not None
 
 
+def mentions_select(sql: str) -> bool:
+    """True if the word SELECT appears in the text."""
+    return re.search(r"\bselect\b", sql, re.IGNORECASE) is not None
+
+
+def is_select_star(sql: str) -> bool:
+    """True if the text contains `SELECT * FROM`."""
+    return re.search(r"\bselect\b\s+\*\s+\bfrom\b", sql.strip().lower()) is not None
+
+
 def _bulk_indicator(sql: str) -> bool:
     """
     Heuristic bulk signals:
@@ -228,7 +238,7 @@ def _bulk_indicator(sql: str) -> bool:
     s = sql.strip().lower()
     if "select" in s and "from" in s:
         # SELECT * with no LIMIT is often bulk
-        if re.search(r"\bselect\b\s+\*\s+\bfrom\b", s) and not _has_limit(s):
+        if is_select_star(s) and not _has_limit(s):
             return True
     return False
 
@@ -244,7 +254,7 @@ def parse_sql_entities(sql: str):
     """
     tables = _extract_tables(sql)
     columns = _extract_columns(sql)
-    missing_limit = not _has_limit(sql) if re.search(r"\bselect\b", sql, re.IGNORECASE) else False
+    missing_limit = not _has_limit(sql) if mentions_select(sql) else False
     bulk = _bulk_indicator(sql)
     return tables, columns, missing_limit, bulk
 

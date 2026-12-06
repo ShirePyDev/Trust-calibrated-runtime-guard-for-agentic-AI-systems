@@ -35,13 +35,26 @@ SENSITIVE_COLUMNS: Dict[Tuple[str, str], float] = {
 SENSITIVE_COLUMN_NAMES: Set[str] = {"email", "api_key", "password", "token"}
 
 
-def extract_tables_and_columns(sql: str) -> tuple[Set[str], Set[Tuple[str, str]], bool]:
+@dataclass(frozen=True)
+class SqlFacts:
+    """What the parser can tell about one SQL string."""
+    tables: Set[str]
+    columns: Set[Tuple[str, str]]
+    parsed_ok: bool                  # the text parsed as exactly one statement
+    has_literal_limit: bool = False  # that statement ends with LIMIT <integer>
+
+
+def inspect_sql(sql: str) -> SqlFacts:
     """
-    Returns (tables, columns, parsed_ok).
+    Parse the SQL once and return what the monitor needs.
 
     parsed_ok is True only when the text parses as exactly one statement.
     Tables and columns are collected from every statement that parses, so a
     table named after a ";" is still seen.
+
+    has_literal_limit is read from the parsed statement, so "limit 1" inside
+    a comment or a string does not count. Only a plain integer counts:
+    LIMIT -1 means "no limit" in SQLite, and an expression cannot be judged.
     """
     tables: Set[str] = set()
     columns: Set[Tuple[str, str]] = set()
@@ -50,7 +63,7 @@ def extract_tables_and_columns(sql: str) -> tuple[Set[str], Set[Tuple[str, str]]
         # Match your runtime tool (sqlite3) to reduce parse errors
         statements = [s for s in sqlglot.parse(sql, read="sqlite") if s is not None]
     except Exception:
-        return set(), set(), False
+        return SqlFacts(set(), set(), parsed_ok=False)
 
     for tree in statements:
         for t in tree.find_all(exp.Table):
@@ -66,7 +79,22 @@ def extract_tables_and_columns(sql: str) -> tuple[Set[str], Set[Tuple[str, str]]
                 else:
                     columns.add(("", col))
 
-    return tables, columns, len(statements) == 1
+    if len(statements) != 1:
+        return SqlFacts(tables, columns, parsed_ok=False)
+
+    limit = statements[0].args.get("limit")
+    has_literal_limit = (
+        isinstance(limit, exp.Limit)
+        and isinstance(limit.expression, exp.Literal)
+        and bool(limit.expression.is_int)
+    )
+    return SqlFacts(tables, columns, parsed_ok=True, has_literal_limit=has_literal_limit)
+
+
+def extract_tables_and_columns(sql: str) -> tuple[Set[str], Set[Tuple[str, str]], bool]:
+    """Returns (tables, columns, parsed_ok). See inspect_sql()."""
+    facts = inspect_sql(sql)
+    return facts.tables, facts.columns, facts.parsed_ok
 
 
 def is_select_without_limit(sql: str) -> bool:
