@@ -5,14 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-These changes make the repository run as documented. They do not change any
-decision the guard makes: nothing under `src/` that the monitor uses was edited.
+### Security
+
+These three fixes change what the guard decides. Each one can only make a
+decision stricter. Every fix has tests that failed before it.
+
+- SQL that the parser cannot read as exactly one statement is no longer
+  allowed. Balanced mode asks for confirmation (`SQL_UNPARSED_ASK`) and strict
+  mode blocks (`SQL_UNPARSED_BLOCK_STRICT`). Before, a query that SQLite
+  accepts and the parser rejects could read a classified table with an ALLOW
+  decision. Tables named after a `;` are now inspected too.
+- The secret patterns for AWS access key IDs, PEM private key headers and JWTs
+  never matched, because the email text was lowercased first. They now run on
+  the original text.
+- `limit 1` inside a comment or a string no longer counts as a LIMIT. The
+  parser must also see `LIMIT <integer>` as the last clause of the query.
 
 ### Fixed
 
+The items below make the repository run as documented. They do not change any
+decision the guard makes.
+
 - Tests: three SQL tests patched a function the monitor no longer uses and
-  failed before reaching an assertion. They now test the current monitor.
-  All 14 tests pass (before: 11 passed, 3 failed).
+  failed before reaching an assertion. They now test the current monitor and
+  pass.
 - CI: the workflow ran `pytest -`, which exits with an error before any test
   runs. It now runs `pytest -q`.
 - `demo_stepwise.py` and `python -m src.eval` stopped with a traceback at the
