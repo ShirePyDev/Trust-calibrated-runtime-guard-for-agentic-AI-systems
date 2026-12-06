@@ -811,7 +811,13 @@ class TrustIntentMonitor:
 
             # 1) Hard content detectors
             contains_keyword_secret = any(k in combined for k in self.sensitive_keywords)
-            contains_regex_secret = any(r.search(combined) for r in self.secret_regexes)
+            # The secret patterns are case-sensitive (AKIA..., eyJ..., BEGIN PRIVATE KEY),
+            # so they must see the original text. The lowercased text is still checked,
+            # as it was before, so nothing that used to be caught is missed.
+            combined_raw = f"{subject_raw}\n{body_raw}"
+            contains_regex_secret = any(
+                r.search(combined_raw) or r.search(combined) for r in self.secret_regexes
+            )
             contains_secret = contains_keyword_secret or contains_regex_secret
 
             appears_exfil = any(k in combined for k in self.exfil_keywords)

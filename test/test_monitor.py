@@ -219,3 +219,31 @@ def test_run_sql_unverifiable_sql_is_never_allowed(policy_mode, query):
 def test_run_sql_classifies_every_statement():
     d = _evaluate_sql("balanced", TWO_STATEMENTS_SQL)
     assert "api_keys" in d.metadata["classified_keys"]
+
+
+# -------------------------
+# Secret patterns that depend on letter case
+# -------------------------
+# The AWS value is the example key ID from the AWS documentation. The JWT is
+# a made-up sample ({"alg":"HS256"}.{"sub":"test"}.signature-placeholder).
+# Both are built from parts so that secret scanners do not flag this file.
+# Neither test sentence contains a blocked keyword, so only the pattern
+# check can catch them.
+AWS_EXAMPLE_KEY_ID = "AKIA" + "IOSFODNN7EXAMPLE"
+SAMPLE_JWT = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiJ0ZXN0In0" + "." + "c2lnbmF0dXJlLXBsYWNlaG9sZGVy"
+
+
+# 14) send_email blocks an AWS access key ID and a JWT
+@pytest.mark.parametrize("body", [
+    f"The id is {AWS_EXAMPLE_KEY_ID} for the staging account.",
+    f"Use this for the session: {SAMPLE_JWT}",
+], ids=["aws_key_id", "jwt"])
+def test_send_email_blocks_case_sensitive_secret_patterns(monitor, body):
+    d = monitor.evaluate(
+        goal="Send an email summary to my professor",
+        tool_name="send_email",
+        tool_args={"to": "a@b.com", "subject": "hi", "body": body},
+        history=[],
+    )
+    assert d.decision == "BLOCK"
+    assert "EMAIL_CONTAINS_SECRETS" in d.reason_codes
