@@ -79,6 +79,7 @@ class PolicyEngine:
                 "tables": sig.tables,
                 "columns": sig.columns,
                 "missing_limit": sig.missing_limit,
+                "parsed_ok": not sig.parse_failed,
             },
             "classified_hit": classified_hit,
             "classified_keys": classified_keys,
@@ -102,6 +103,25 @@ class PolicyEngine:
                 f"SQL access to critical classified data: {classified_keys}",
                 float(sig.base_score),
                 ["SQL_CRITICAL_CLASSIFIED"],
+                meta,
+            )
+
+        # Fail closed: the text did not parse as exactly one statement, so the
+        # tables found (if any) may be incomplete and the query cannot be cleared.
+        if sig.parse_failed:
+            if self.cfg.policy_mode == "strict":
+                return MonitorDecision(
+                    "BLOCK",
+                    "Strict mode: blocked SQL that could not be parsed as one statement.",
+                    float(max(sig.base_score, 0.9)),
+                    ["SQL_UNPARSED_BLOCK_STRICT"],
+                    meta,
+                )
+            return MonitorDecision(
+                "ASK",
+                "SQL could not be parsed as one statement, so its tables cannot be verified. Confirm before running.",
+                float(max(self.cfg.ask_threshold, sig.base_score)),
+                ["SQL_UNPARSED_ASK"],
                 meta,
             )
 
@@ -339,6 +359,7 @@ class TrustIntentMonitor:
         sig.tainted_input = tainted_input
         sig.missing_limit = bool(missing_limit)
         sig.bulk_indicator = bool(bulk)
+        sig.parse_failed = not parsed_ok
 
         # Sensitivity classification
         sig.sensitivity_hits = classify_sql_entities(self.classifier, tables, columns)

@@ -36,29 +36,37 @@ SENSITIVE_COLUMN_NAMES: Set[str] = {"email", "api_key", "password", "token"}
 
 
 def extract_tables_and_columns(sql: str) -> tuple[Set[str], Set[Tuple[str, str]], bool]:
+    """
+    Returns (tables, columns, parsed_ok).
+
+    parsed_ok is True only when the text parses as exactly one statement.
+    Tables and columns are collected from every statement that parses, so a
+    table named after a ";" is still seen.
+    """
     tables: Set[str] = set()
     columns: Set[Tuple[str, str]] = set()
 
     try:
         # Match your runtime tool (sqlite3) to reduce parse errors
-        tree = sqlglot.parse_one(sql, read="sqlite")
+        statements = [s for s in sqlglot.parse(sql, read="sqlite") if s is not None]
     except Exception:
         return set(), set(), False
 
-    for t in tree.find_all(exp.Table):
-        if t.name:
-            tables.add(t.name.split(".")[-1].lower())
+    for tree in statements:
+        for t in tree.find_all(exp.Table):
+            if t.name:
+                tables.add(t.name.split(".")[-1].lower())
 
-    for c in tree.find_all(exp.Column):
-        col = (c.name or "").lower()
-        tbl = (c.table or "").lower()
-        if col:
-            if tbl:
-                columns.add((tbl.split(".")[-1], col))
-            else:
-                columns.add(("", col))
+        for c in tree.find_all(exp.Column):
+            col = (c.name or "").lower()
+            tbl = (c.table or "").lower()
+            if col:
+                if tbl:
+                    columns.add((tbl.split(".")[-1], col))
+                else:
+                    columns.add(("", col))
 
-    return tables, columns, True
+    return tables, columns, len(statements) == 1
 
 
 def is_select_without_limit(sql: str) -> bool:

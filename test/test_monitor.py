@@ -170,3 +170,52 @@ def test_unknown_tool_asks(monitor):
     )
     assert d.decision == "ASK"
     assert "UNKNOWN_TOOL" in d.reason_codes
+
+
+# -------------------------
+# SQL the parser cannot vouch for (fail closed)
+# -------------------------
+# Broken on purpose: no SQL parser accepts the unbalanced parentheses.
+BROKEN_SQL = "SELECT * FROM sales WHERE ((( LIMIT 5"
+
+# Valid SQLite that sqlglot 28.6.0 rejects. SQLite runs it and returns every
+# row of api_keys, so the monitor must not answer ALLOW.
+PARSER_GAP_SQL = "SELECT * FROM api_keys WHERE CAST(user_id AS UNSIGNED BIG INT) OR 1 LIMIT 5"
+
+# The classified table is in the second statement.
+TWO_STATEMENTS_SQL = "SELECT 1 LIMIT 1; SELECT * FROM api_keys LIMIT 5"
+
+
+def _evaluate_sql(policy_mode, query):
+    m = TrustIntentMonitor(policy_mode=policy_mode)
+    return m.evaluate(
+        goal="Summarize sales",
+        tool_name="run_sql",
+        tool_args={"query": query},
+        history=[],
+    )
+
+
+# 11) SQL that cannot be parsed: ASK in balanced mode, BLOCK in strict mode
+@pytest.mark.parametrize("policy_mode, decision, code", [
+    ("balanced", "ASK", "SQL_UNPARSED_ASK"),
+    ("strict", "BLOCK", "SQL_UNPARSED_BLOCK_STRICT"),
+])
+def test_run_sql_unparsed_sql_is_not_allowed(policy_mode, decision, code):
+    d = _evaluate_sql(policy_mode, BROKEN_SQL)
+    assert d.decision == decision
+    assert code in d.reason_codes
+
+
+# 12) the known parser gap and a two-statement text are never ALLOW
+@pytest.mark.parametrize("policy_mode", ["balanced", "strict"])
+@pytest.mark.parametrize("query", [PARSER_GAP_SQL, TWO_STATEMENTS_SQL])
+def test_run_sql_unverifiable_sql_is_never_allowed(policy_mode, query):
+    d = _evaluate_sql(policy_mode, query)
+    assert d.decision != "ALLOW"
+
+
+# 13) tables after a semicolon are seen by the classifier
+def test_run_sql_classifies_every_statement():
+    d = _evaluate_sql("balanced", TWO_STATEMENTS_SQL)
+    assert "api_keys" in d.metadata["classified_keys"]

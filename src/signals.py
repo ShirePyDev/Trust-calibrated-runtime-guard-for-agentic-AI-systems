@@ -43,6 +43,7 @@ class RiskSignals:
     sensitivity_hits: List[object] = field(default_factory=list)  # keep your real type if you have it
     bulk_indicator: bool = False
     missing_limit: bool = False
+    parse_failed: bool = False  # the SQL did not parse as exactly one statement
 
     # Provenance / context
     tainted_input: bool = False
