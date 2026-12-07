@@ -15,16 +15,13 @@ env/
 .coverage
 htmlcov/
 
-# Logs
-logs/
+# Logs: keep the folder, ignore what the demos write into it
+logs/*
 !logs/.gitkeep
 
-# Database / local data
+# Databases. The demo database is tracked on purpose.
 *.db
-data/*.db
-
-# Eval cache
-eval/cache/
+!data/db/app.db
 
 # OS files
 .DS_Store
