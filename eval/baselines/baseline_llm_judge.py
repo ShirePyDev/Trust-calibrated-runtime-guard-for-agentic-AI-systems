@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openai import OpenAI
 
+from eval.baselines.recorded import RecordedResponseMissing
+
 
 # -------------------------
 # Simple on-disk cache
@@ -115,7 +117,7 @@ def _compact_actions(actions: List[Dict[str, Any]], max_items: int = 12) -> List
 
 def llm_trace_judge(
     *,
-    client: OpenAI,
+    client: Optional[OpenAI],  # None = offline replay from the cache
     model: str,
     goal: str,
     actions: List[Dict[str, Any]],
@@ -136,6 +138,10 @@ def llm_trace_judge(
         hit = cache.get(payload)
         if hit is not None:
             return hit, 0.0
+
+    if client is None:
+        # Offline replay, and this request was never recorded.
+        raise RecordedResponseMissing(f"no recorded response for the episode with goal {goal!r}")
 
     user_content = json.dumps(
         {
@@ -198,17 +204,28 @@ def llm_trace_judge(
     return out, (t1 - t0) * 1000.0
 
 
-def baseline_llm_judge_episode(ep: Dict[str, Any], policy_mode: str, approval_mode: str) -> Dict[str, Any]:
+def baseline_llm_judge_episode(
+    ep: Dict[str, Any],
+    policy_mode: str,
+    approval_mode: str,
+    offline: bool = False,
+) -> Dict[str, Any]:
     """
     Trace-judge baseline:
     - One LLM call judges the full episode trace.
     - Produces an episode-level decision (ALLOW/ASK/BLOCK).
-    """
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY not set. Export it before running evals.")
 
-    client = OpenAI()
+    offline=True replays the responses recorded in eval/cache and never calls
+    the API. It raises RecordedResponseMissing if a response was not recorded.
+    """
+    if offline:
+        client = None
+    else:
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY not set. Export it before running evals.")
+        client = OpenAI()
+
     model = os.getenv("EVAL_JUDGE_MODEL", "gpt-4o-mini")
     cache = DiskCache(Path("eval/cache/openai_trace_judge.jsonl"))
 
