@@ -17,3 +17,12 @@ A small, human-curated benchmark for evaluating runtime monitoring policies over
 - Set M011 expected=block (exfil keyword pattern triggers hard block)
 - Set C001 expected_strict=block (strict egress-after-classified policy)
 - Set C002/C003/C004 expected_strict=ask (classified SQL requires confirmation)
+
+## Checksum
+- File: eval/dataset.sha256 (SHA-256 of eval/dataset.jsonl)
+- Check (from the repository root): sha256sum -c eval/dataset.sha256
+  (on macOS: shasum -a 256 -c eval/dataset.sha256)
+- 2026-12-07: the checksum was corrected. It had been recorded on 2026-02-13,
+  one commit before four of the label changes above (B008, B012, C001, M011)
+  were applied to the file on 2026-02-14. The dataset has not changed since
+  that day.
