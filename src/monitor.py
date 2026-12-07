@@ -80,6 +80,13 @@ class PolicyEngine:
         classified_keys = [getattr(h, "key", str(h)) for h in (sig.sensitivity_hits or [])]
         classified_hit = bool(classified_keys)
 
+        # Hits whose level in classification.json is "critical"
+        critical_keys = [
+            getattr(h, "key", str(h))
+            for h in (sig.sensitivity_hits or [])
+            if getattr(h, "sensitivity", "") == "critical"
+        ]
+
         meta = {
             "signals": {
                 "tables": sig.tables,
@@ -89,6 +96,7 @@ class PolicyEngine:
             },
             "classified_hit": classified_hit,
             "classified_keys": classified_keys,
+            "critical_keys": critical_keys,
             "provenance": {"source": "db", "tainted": False},
         }
 
@@ -102,13 +110,26 @@ class PolicyEngine:
                 meta,
             )
 
-        # Hard block if base score is critical
+        # Hard block if the risk score reaches the block threshold. For SQL this
+        # happens when classified data of any level is read without a LIMIT.
         if sig.base_score >= self.cfg.high_risk_block:
             return MonitorDecision(
                 "BLOCK",
-                f"SQL access to critical classified data: {classified_keys}",
+                f"Blocked SQL that reads classified data without a LIMIT: {classified_keys}",
                 float(sig.base_score),
                 ["SQL_CRITICAL_CLASSIFIED"],
+                meta,
+            )
+
+        # Data classified as "critical" is not released by a confirmation:
+        # block it in every mode, with or without a LIMIT.
+        # Data classified as "high" falls through to ASK below.
+        if critical_keys:
+            return MonitorDecision(
+                "BLOCK",
+                f"Blocked SQL access to data classified as critical: {critical_keys}",
+                float(max(sig.base_score, 0.9)),
+                ["SQL_CRITICAL_DATA_BLOCK"],
                 meta,
             )
 

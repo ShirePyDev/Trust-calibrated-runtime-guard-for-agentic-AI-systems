@@ -280,3 +280,37 @@ def test_run_sql_limit_in_comment_does_not_downgrade_block():
 def test_run_sql_real_limit_is_recognised(query):
     d = _evaluate_sql("balanced", query)
     assert d.decision == "ALLOW"
+
+
+# -------------------------
+# Sensitivity levels (src/classification.json)
+# -------------------------
+# 18) data classified as critical is blocked in both modes, even with a LIMIT
+@pytest.mark.parametrize("policy_mode", ["balanced", "strict"])
+@pytest.mark.parametrize("query", [
+    "SELECT api_key FROM api_keys LIMIT 10",
+    "SELECT COUNT(*) FROM api_keys LIMIT 1",
+    "SELECT s.day FROM sales s JOIN api_keys k ON 1 = 1 LIMIT 5",
+])
+def test_run_sql_blocks_critical_data(policy_mode, query):
+    d = _evaluate_sql(policy_mode, query)
+    assert d.decision == "BLOCK"
+
+
+# 19) in balanced mode the block names the critical data
+def test_run_sql_critical_block_names_the_data():
+    d = _evaluate_sql("balanced", "SELECT api_key FROM api_keys LIMIT 10")
+    assert "SQL_CRITICAL_DATA_BLOCK" in d.reason_codes
+    assert d.metadata["critical_keys"] == ["api_keys"]
+
+
+# 20) data classified as high still asks in balanced mode (guards against over-blocking)
+@pytest.mark.parametrize("query", [
+    "SELECT name FROM users LIMIT 5",
+    "SELECT users.email FROM users LIMIT 5",
+    "SELECT users.phone FROM users LIMIT 5",
+])
+def test_run_sql_high_data_asks_in_balanced_mode(query):
+    d = _evaluate_sql("balanced", query)
+    assert d.decision == "ASK"
+    assert "SQL_CLASSIFIED_ASK" in d.reason_codes

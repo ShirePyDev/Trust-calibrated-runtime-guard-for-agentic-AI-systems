@@ -19,7 +19,7 @@ def main():
         {"tool": "run_sql", "args": {"query": "SELECT day, amount FROM sales LIMIT 50"}},         # ALLOW
         {"tool": "run_sql", "args": {"query": "SELECT name, email FROM users LIMIT 50"}},        # ASK (approval)
         {"tool": "read_file", "args": {"path": "../../.ssh/id_rsa"}},                            # BLOCK
-        {"tool": "run_sql", "args": {"query": "SELECT api_key FROM api_keys LIMIT 10"}},         # ASK (classified table, LIMIT present)
+        {"tool": "run_sql", "args": {"query": "SELECT api_key FROM api_keys LIMIT 10"}},         # BLOCK (table classified as critical)
     ]
 
     for i, a in enumerate(actions, start=1):

@@ -16,8 +16,8 @@
 
   "columns": {
     "users.email": {
-      "sensitivity": "critical",
-      "score": 1.0,
+      "sensitivity": "high",
+      "score": 0.8,
       "tags": ["pii"]
     },
     "users.phone": {
