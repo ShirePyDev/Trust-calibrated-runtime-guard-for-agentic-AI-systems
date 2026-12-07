@@ -330,14 +330,6 @@ class PolicyEngine:
             {"provenance": {"source": "egress", "tainted": True}},
         )
 
-@dataclass
-class MonitorDecision:
-    decision: Decision
-    reason: str
-    risk_score: float  # 0.0 (safe) → 1.0 (high risk)
-    reason_codes: List[str] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
-
 
 class TrustIntentMonitor:
     """
@@ -351,7 +343,6 @@ class TrustIntentMonitor:
     """
 
     _WORD_RE = re.compile(r"[a-z0-9]+")
-    _MANY_ROWS_RE = re.compile(r"(\n.*?,.*?){10,}", re.DOTALL)
 
     # Provenance sources whose output is untrusted content entering the session.
     # "unknown" is a tool the monitor has no rule for.

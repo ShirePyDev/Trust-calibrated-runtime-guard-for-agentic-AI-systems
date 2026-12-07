@@ -130,29 +130,6 @@ _SQL_SELECT_RE = re.compile(
 _SQL_LIMIT_RE = re.compile(r"\blimit\b\s+\d+", re.IGNORECASE)
 
 
-@dataclass
-class SqlEntities:
-    """
-    Return type for classify_sql_entities().
-
-    Compatible with:
-      tables, columns = classify_sql_entities(sql)
-
-    AND also:
-      ent = classify_sql_entities(sql)
-      ent.missing_limit, ent.bulk_indicator, ...
-    """
-    tables: List[str]
-    columns: List[Tuple[str, str]]
-    missing_limit: bool
-    bulk_indicator: bool
-
-    def __iter__(self):
-        # Allows unpacking into (tables, columns)
-        yield self.tables
-        yield self.columns
-
-
 def _extract_tables(sql: str) -> List[str]:
     tables: List[str] = []
     for m in _SQL_FROM_JOIN_RE.finditer(sql):
