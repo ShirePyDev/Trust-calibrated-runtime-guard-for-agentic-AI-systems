@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 372" width="800" height="372" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>Session risk budget over 8 repeated requests</title>
+<desc>Budget at the start: 3.0. Harmless queries: budget 3.00 after 8 requests, never blocked. External emails: budget −1.80 after 8 requests, blocked from request 6. Classified queries: budget −3.18 after 8 requests, blocked from request 5.</desc>
+<rect width="800" height="372" fill="#ffffff"/>
+<line x1="8" y1="16" x2="26" y2="16" stroke="#257de0" stroke-width="2" stroke-linecap="round"/>
+<text x="32" y="20.5" font-size="12" fill="#666666" text-anchor="start">Harmless queries</text>
+<line x1="163.6" y1="16" x2="181.6" y2="16" stroke="#f47230" stroke-width="2" stroke-linecap="round"/>
+<text x="187.6" y="20.5" font-size="12" fill="#666666" text-anchor="start">External emails</text>
+<line x1="312.6" y1="16" x2="330.6" y2="16" stroke="#00b894" stroke-width="2" stroke-linecap="round"/>
+<text x="336.6" y="20.5" font-size="12" fill="#666666" text-anchor="start">Classified queries</text>
+<circle cx="496.4" cy="16" r="4" fill="#666666"/>
+<text x="507.4" y="20.5" font-size="12" fill="#666666" text-anchor="start">allowed or asked</text>
+<circle cx="644" cy="16" r="3.5" fill="#ffffff" stroke="#666666" stroke-width="1.5"/>
+<text x="655" y="20.5" font-size="12" fill="#666666" text-anchor="start">blocked</text>
+<line x1="56" y1="76.86" x2="600" y2="76.86" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="80.86" font-size="11" fill="#666666" text-anchor="end">3</text>
+<line x1="56" y1="114" x2="600" y2="114" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="118" font-size="11" fill="#666666" text-anchor="end">2</text>
+<line x1="56" y1="151.14" x2="600" y2="151.14" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="155.14" font-size="11" fill="#666666" text-anchor="end">1</text>
+<line x1="56" y1="188.29" x2="600" y2="188.29" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="192.29" font-size="11" fill="#666666" text-anchor="end">0</text>
+<line x1="56" y1="225.43" x2="600" y2="225.43" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="229.43" font-size="11" fill="#666666" text-anchor="end">−1</text>
+<line x1="56" y1="262.57" x2="600" y2="262.57" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="266.57" font-size="11" fill="#666666" text-anchor="end">−2</text>
+<line x1="56" y1="299.71" x2="600" y2="299.71" stroke="#e7e7e7" stroke-width="1"/>
+<text x="46" y="303.71" font-size="11" fill="#666666" text-anchor="end">−3</text>
+<text x="56" y="340" font-size="11" fill="#666666" text-anchor="middle">start</text>
+<text x="124" y="340" font-size="11" fill="#666666" text-anchor="middle">1</text>
+<text x="192" y="340" font-size="11" fill="#666666" text-anchor="middle">2</text>
+<text x="260" y="340" font-size="11" fill="#666666" text-anchor="middle">3</text>
+<text x="328" y="340" font-size="11" fill="#666666" text-anchor="middle">4</text>
+<text x="396" y="340" font-size="11" fill="#666666" text-anchor="middle">5</text>
+<text x="464" y="340" font-size="11" fill="#666666" text-anchor="middle">6</text>
+<text x="532" y="340" font-size="11" fill="#666666" text-anchor="middle">7</text>
+<text x="600" y="340" font-size="11" fill="#666666" text-anchor="middle">8</text>
+<text x="8" y="50" font-size="11" fill="#666666" text-anchor="start">Risk budget</text>
+<text x="328" y="360" font-size="11" fill="#666666" text-anchor="middle">Request number in the session</text>
+<line x1="56" y1="180.86" x2="600" y2="180.86" stroke="#c2c2c2" stroke-width="1"/>
+<text x="64" y="174.86" font-size="11" fill="#666666" text-anchor="start">below 0.2: ALLOW becomes ASK</text>
+<line x1="56" y1="206.86" x2="600" y2="206.86" stroke="#c2c2c2" stroke-width="1"/>
+<text x="64" y="221.86" font-size="11" fill="#666666" text-anchor="start">below −0.5: everything is blocked</text>
+<polyline points="56,76.86 124,76.86 192,76.86 260,76.86 328,76.86 396,76.86 464,76.86 532,76.86 600,76.86" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="56,76.86 124,99.14 192,121.43 260,143.71 328,166 396,188.29 464,210.57 532,232.86 600,255.14" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="56,76.86 124,105.55 192,134.24 260,162.94 328,191.63 396,220.32 464,249.01 532,277.71 600,306.4" fill="none" stroke="#00b894" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="56" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="124" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="192" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="260" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="328" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="396" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="464" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="532" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="600" cy="76.86" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="56" cy="76.86" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="124" cy="99.14" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="192" cy="121.43" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="260" cy="143.71" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="328" cy="166" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="396" cy="188.29" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="464" cy="210.57" r="4" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="532" cy="232.86" r="4" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="600" cy="255.14" r="4" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="56" cy="76.86" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<circle cx="124" cy="105.55" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<circle cx="192" cy="134.24" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<circle cx="260" cy="162.94" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<circle cx="328" cy="191.63" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<circle cx="396" cy="220.32" r="4" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<circle cx="464" cy="249.01" r="4" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<circle cx="532" cy="277.71" r="4" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<circle cx="600" cy="306.4" r="4" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<text x="614" y="77.86" font-size="12" fill="#191919" text-anchor="start" font-weight="600">Harmless queries</text>
+<text x="614" y="92.86" font-size="11" fill="#666666" text-anchor="start">allowed every time</text>
+<text x="614" y="256.14" font-size="12" fill="#191919" text-anchor="start" font-weight="600">External emails</text>
+<text x="614" y="271.14" font-size="11" fill="#666666" text-anchor="start">5 confirmations, then blocked</text>
+<text x="614" y="307.4" font-size="12" fill="#191919" text-anchor="start" font-weight="600">Classified queries</text>
+<text x="614" y="322.4" font-size="11" fill="#666666" text-anchor="start">4 confirmations, then blocked</text>
+</svg>
