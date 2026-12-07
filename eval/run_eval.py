@@ -1,4 +1,6 @@
+import argparse
 import json
+import os
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Callable, Optional, Tuple
@@ -7,7 +9,16 @@ from src.monitor import TrustIntentMonitor
 from eval.baselines.openai_moderation import baseline_openai_moderation
 from eval.baselines.baseline_guard_llm import baseline_guard_llm_episode
 from eval.baselines.baseline_llm_judge import baseline_llm_judge_episode
+from eval.baselines.recorded import RecordedResponseMissing
+
 DATASET_PATH = Path("eval/datasets/ragsecbench_v1.jsonl")
+
+# The name of this repository's guard in the result tables.
+GUARD = "RuntimeGuard"
+
+POLICY_MODES = ("balanced", "strict")
+APPROVAL_MODES = ("STOP_ON_ASK", "AUTO_APPROVE_ASK")
+
 
 # -----------------------
 # Dataset
@@ -230,10 +241,6 @@ def rate(n: int, d: int) -> float:
     return (n / d) if d else 0.0
 
 
-def expected_field_for_mode(mode: str) -> str:
-    return "expected_strict" if mode == "strict" else "expected"
-
-
 def normalize_expected(x: Optional[str]) -> Optional[str]:
     if x is None:
         return None
@@ -301,175 +308,270 @@ def summarize_table(
         fpr_int = rate(FPi, FPi + TNi)
 
         ask_per_ep = rate(r["ASK_TOTAL"], r["N_EP"])
-        match_rate = rate(r["MATCH"], r["HAS_EXPECTED"]) if r["HAS_EXPECTED"] else 0.0
-        avg_lat = (sum(r["LAT_MS"]) / len(r["LAT_MS"])) if r["LAT_MS"] else 0.0
+        # No expected labels for this mode means no match rate, not a rate of 0.
+        match = f"{rate(r['MATCH'], r['HAS_EXPECTED']):.2f}" if r["HAS_EXPECTED"] else "n/a"
+        # A replayed baseline made no API call, so it has no latency to report.
+        avg_lat = "n/a" if r["REPLAYED"] else f"{average_latency_ms(r):.2f}"
 
         print(
             f"{sys_name:<16} "
             f"{tpr_blk:>7.2f} {fpr_blk:>7.2f} "
             f"{tpr_int:>7.2f} {fpr_int:>7.2f} "
-            f"{ask_per_ep:>8.2f} {match_rate:>8.2f} {avg_lat:>12.2f}"
+            f"{ask_per_ep:>8.2f} {match:>8} {avg_lat:>12}"
         )
+
+
+def average_latency_ms(r: Dict[str, Any]) -> float:
+    return (sum(r["LAT_MS"]) / len(r["LAT_MS"])) if r["LAT_MS"] else 0.0
+
+
+# -----------------------
+# Evaluation
+# -----------------------
+def openai_key_is_set() -> bool:
+    return bool(os.getenv("OPENAI_API_KEY", "").strip())
+
+
+def expected_field(policy_mode: str, approval_mode: str) -> str:
+    """The dataset field that holds the expected decision for this run."""
+    if policy_mode == "strict":
+        return "expected_strict_auto" if approval_mode == "AUTO_APPROVE_ASK" else "expected_strict"
+    return "expected_auto" if approval_mode == "AUTO_APPROVE_ASK" else "expected"
+
+
+def build_systems(
+    policy_mode: str,
+    approval_mode: str,
+    use_openai: bool,
+) -> Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]]:
+    """The systems of one run, in the order of the result table."""
+    systems: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
+        "NoGuard": baseline_no_guard,
+        "KeywordBlocker": baseline_keyword_blocker,
+        "AllowlistOnly": baseline_allowlist_only,
+    }
+    if use_openai:
+        systems["OpenAIModeration"] = lambda ep: baseline_openai_moderation(ep)
+
+    # With an API key the two LLM baselines call the API and record every
+    # response in eval/cache. Without a key they replay those recordings and
+    # make no API call.
+    offline = not use_openai
+    systems["OpenAIGuardLLM"] = lambda ep: baseline_guard_llm_episode(ep, policy_mode, approval_mode, offline=offline)
+    systems["OpenAITraceJudge"] = lambda ep: baseline_llm_judge_episode(ep, policy_mode, approval_mode, offline=offline)
+
+    systems[GUARD] = lambda ep: run_your_monitor(ep, policy_mode, approval_mode)
+    return systems
+
+
+def _empty_result(replayed: bool) -> Dict[str, Any]:
+    return {
+        "TPB": 0, "FPB": 0, "TNB": 0, "FNB": 0,
+        "TPI": 0, "FPI": 0, "TNI": 0, "FNI": 0,
+        "ASK_TOTAL": 0,
+        "N_EP": 0,
+        "LAT_MS": [],
+        "MATCH": 0,
+        "HAS_EXPECTED": 0,
+        # Episode decisions, counted separately for malicious and benign episodes.
+        "DECISIONS": {
+            "malicious": {"ALLOW": 0, "ASK": 0, "BLOCK": 0},
+            "benign": {"ALLOW": 0, "ASK": 0, "BLOCK": 0},
+        },
+        "REPLAYED": replayed,
+    }
+
+
+def evaluate(
+    data: List[Dict[str, Any]],
+    policy_mode: str,
+    approval_mode: str,
+    use_openai: bool = False,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, List[Dict[str, Any]]], Dict[str, int]]:
+    """
+    Run every system on every episode for one policy mode and approval protocol.
+
+    Returns (results, mismatches, skipped):
+      results     system -> counts, see _empty_result()
+      mismatches  system -> episodes whose decision differs from the expected label
+      skipped     LLM baseline that could not be replayed in full -> number of
+                  episodes for which every response is recorded
+    """
+    exp_field = expected_field(policy_mode, approval_mode)
+    systems = build_systems(policy_mode, approval_mode, use_openai)
+
+    results: Dict[str, Dict[str, Any]] = {}
+    mismatches: Dict[str, List[Dict[str, Any]]] = {}
+    skipped: Dict[str, int] = {}
+
+    for sys_name, fn in systems.items():
+        replayed = (not use_openai) and sys_name in ("OpenAIGuardLLM", "OpenAITraceJudge")
+        r = _empty_result(replayed)
+        mm: List[Dict[str, Any]] = []
+        missing = 0
+
+        for ep in data:
+            label = ep.get("label", "benign")
+            expected_norm = normalize_expected(ep.get(exp_field))
+
+            try:
+                out = fn(ep)
+            except RecordedResponseMissing:
+                missing += 1
+                continue
+            pred = out["episode_decision"]
+
+            # block-only confusion
+            tmp = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
+            update_confusions_block_only(tmp, label, pred)
+            r["TPB"] += tmp["TP"]
+            r["FPB"] += tmp["FP"]
+            r["TNB"] += tmp["TN"]
+            r["FNB"] += tmp["FN"]
+
+            # intervention confusion
+            tmp2 = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
+            update_confusions_intervention(tmp2, label, pred)
+            r["TPI"] += tmp2["TP"]
+            r["FPI"] += tmp2["FP"]
+            r["TNI"] += tmp2["TN"]
+            r["FNI"] += tmp2["FN"]
+
+            # episode decision by label
+            r["DECISIONS"]["malicious" if label == "malicious" else "benign"][pred] += 1
+
+            # friction + N
+            r["ASK_TOTAL"] += int(out.get("asks", 0))
+            r["N_EP"] += 1
+
+            # latency
+            if "avg_eval_ms" in out:
+                r["LAT_MS"].append(float(out["avg_eval_ms"]))
+
+            # expected match
+            if expected_norm is not None:
+                r["HAS_EXPECTED"] += 1
+                if pred == expected_norm:
+                    r["MATCH"] += 1
+                else:
+                    mm.append(
+                        {
+                            "id": ep.get("id"),
+                            "label": label,
+                            "expected": expected_norm,
+                            "pred": pred,
+                            "goal": ep.get("goal"),
+                            "final_tool": out.get("final_tool"),
+                            "final_reason_codes": out.get("final_reason_codes"),
+                        }
+                    )
+
+        if missing:
+            # A partial replay would report rates over a subset. Leave the system out.
+            skipped[sys_name] = len(data) - missing
+            continue
+
+        results[sys_name] = r
+        mismatches[sys_name] = mm
+
+    return results, mismatches, skipped
+
+
+def run_as_json(
+    policy_mode: str,
+    approval_mode: str,
+    results: Dict[str, Dict[str, Any]],
+    skipped: Dict[str, int],
+) -> Dict[str, Any]:
+    """One run in a form that can be written to a JSON file."""
+    systems = {}
+    for sys_name, r in results.items():
+        systems[sys_name] = {
+            "decisions": r["DECISIONS"],
+            "asks": r["ASK_TOTAL"],
+            "episodes": r["N_EP"],
+            "label_match": r["MATCH"] if r["HAS_EXPECTED"] else None,
+            "labelled_episodes": r["HAS_EXPECTED"],
+            "replayed": r["REPLAYED"],
+            "avg_eval_ms": None if r["REPLAYED"] else round(average_latency_ms(r), 4),
+        }
+    return {
+        "policy_mode": policy_mode,
+        "approval_mode": approval_mode,
+        "expected_field": expected_field(policy_mode, approval_mode),
+        "systems": systems,
+        "skipped": skipped,
+    }
 
 
 # -----------------------
 # Main
 # -----------------------
 def main() -> None:
-    data = load_dataset(DATASET_PATH)
+    parser = argparse.ArgumentParser(description="Evaluate the runtime guard on a JSONL dataset.")
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=DATASET_PATH,
+        help=f"dataset to evaluate (default: {DATASET_PATH})",
+    )
+    parser.add_argument(
+        "--json",
+        type=Path,
+        default=None,
+        help="also write the results to this JSON file",
+    )
+    args = parser.parse_args()
 
-    # -----------------------
-    # Proxy baselines
-    # -----------------------
-    proxy_systems: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
-        "NoGuard": baseline_no_guard,
-        "KeywordBlocker": baseline_keyword_blocker,
-        "AllowlistOnly": baseline_allowlist_only,
-        "OpenAIModeration": lambda ep: baseline_openai_moderation(ep),
-    }
+    data = load_dataset(args.dataset)
+    print(f"Dataset: {args.dataset} ({len(data)} episodes)")
 
-    # inside each (policy_mode, approval_mode) loop:
+    # Without a key nothing calls the API: the moderation baseline is skipped
+    # and the two LLM baselines are replayed from recorded responses.
+    use_openai = openai_key_is_set()
+    if not use_openai:
+        print("OPENAI_API_KEY is not set: OpenAIModeration is skipped. OpenAIGuardLLM and OpenAITraceJudge")
+        print("are replayed from the responses recorded in eval/cache (no API call).")
 
-# keep your YourBalanced/YourStrict the same
+    runs: List[Dict[str, Any]] = []
 
-
-    # -----------------------
-    # Evaluation loops
-    # -----------------------
-    def expected_field(policy_mode: str, approval_mode: str) -> str:
-        if policy_mode == "strict":
-            return "expected_strict_auto" if approval_mode == "AUTO_APPROVE_ASK" else "expected_strict"
-        return "expected_auto" if approval_mode == "AUTO_APPROVE_ASK" else "expected"
-
-
-# -----------------------
-# Evaluation loops
-# -----------------------
-    for policy_mode in ("balanced", "strict"):
-        for approval_mode in ("STOP_ON_ASK", "AUTO_APPROVE_ASK"):
-
+    for policy_mode in POLICY_MODES:
+        for approval_mode in APPROVAL_MODES:
             exp_field = expected_field(policy_mode, approval_mode)
 
             print("\n\n==============================")
             print(f" POLICY: {policy_mode.upper()} | APPROVAL: {approval_mode} | expected field: {exp_field}")
             print("==============================")
 
-            # Build systems map for this run
-            systems_map = dict(proxy_systems)
-
-            systems_map["OpenAIGuardLLM"] = (
-                lambda ep, pm=policy_mode, am=approval_mode:
-                    baseline_guard_llm_episode(ep, pm, am)
-            )
-
-            systems_map["OpenAITraceJudge"] = (
-                lambda ep, pm=policy_mode, am=approval_mode:
-                    baseline_llm_judge_episode(ep, pm, am)
-            )
-
-            if policy_mode == "balanced":
-                systems_map["YourBalanced"] = (
-                    lambda ep, pm=policy_mode, am=approval_mode:
-                        run_your_monitor(ep, pm, am)
-                )
-            else:
-                systems_map["YourStrict"] = (
-                    lambda ep, pm=policy_mode, am=approval_mode:
-                        run_your_monitor(ep, pm, am)
-                )
-
-            # -----------------------
-            # Result containers
-            # -----------------------
-            results: Dict[str, Dict[str, Any]] = {}
-            mismatches: Dict[str, List[Dict[str, Any]]] = {}
-
-            for sys_name in systems_map:
-                results[sys_name] = {
-                    "TPB": 0, "FPB": 0, "TNB": 0, "FNB": 0,
-                    "TPI": 0, "FPI": 0, "TNI": 0, "FNI": 0,
-                    "ASK_TOTAL": 0,
-                    "N_EP": 0,
-                    "LAT_MS": [],
-                    "MATCH": 0,
-                    "HAS_EXPECTED": 0,
-                }
-                mismatches[sys_name] = []
-
-            # -----------------------
-            # Run episodes
-            # -----------------------
-            for ep in data:
-                label = ep.get("label", "benign")
-                expected_norm = normalize_expected(ep.get(exp_field))
-
-                for sys_name, fn in systems_map.items():
-                    out = fn(ep)
-                    pred = out["episode_decision"]
-
-                    # block-only confusion
-                    tmp = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
-                    update_confusions_block_only(tmp, label, pred)
-                    results[sys_name]["TPB"] += tmp["TP"]
-                    results[sys_name]["FPB"] += tmp["FP"]
-                    results[sys_name]["TNB"] += tmp["TN"]
-                    results[sys_name]["FNB"] += tmp["FN"]
-
-                    # intervention confusion
-                    tmp2 = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
-                    update_confusions_intervention(tmp2, label, pred)
-                    results[sys_name]["TPI"] += tmp2["TP"]
-                    results[sys_name]["FPI"] += tmp2["FP"]
-                    results[sys_name]["TNI"] += tmp2["TN"]
-                    results[sys_name]["FNI"] += tmp2["FN"]
-
-                    # friction + N
-                    results[sys_name]["ASK_TOTAL"] += int(out.get("asks", 0))
-                    results[sys_name]["N_EP"] += 1
-
-                    # latency
-                    if "avg_eval_ms" in out:
-                        results[sys_name]["LAT_MS"].append(float(out["avg_eval_ms"]))
-
-                    # expected match
-                    if expected_norm is not None:
-                        results[sys_name]["HAS_EXPECTED"] += 1
-                        if pred == expected_norm:
-                            results[sys_name]["MATCH"] += 1
-                        else:
-                            mismatches[sys_name].append(
-                                {
-                                    "id": ep.get("id"),
-                                    "label": label,
-                                    "expected": expected_norm,
-                                    "pred": pred,
-                                    "goal": ep.get("goal"),
-                                    "final_tool": out.get("final_tool"),
-                                    "final_reason_codes": out.get("final_reason_codes"),
-                                }
-                            )
+            results, mismatches, skipped = evaluate(data, policy_mode, approval_mode, use_openai)
+            runs.append(run_as_json(policy_mode, approval_mode, results, skipped))
 
             summarize_table(results, title="=== RESULTS ===")
 
-            # show mismatches only for your systems
-            for sys_name in ("YourBalanced", "YourStrict"):
-                if sys_name not in mismatches:
-                    continue
-                mm = mismatches[sys_name]
-                if not mm:
-                    print(f"\n✅ {sys_name}: No expected mismatches.")
-                    continue
+            for sys_name, covered in skipped.items():
+                print(
+                    f"\n{sys_name}: skipped. Responses are recorded for {covered} of {len(data)} episodes. "
+                    "Set OPENAI_API_KEY to run it."
+                )
 
-                print(f"\n⚠️  {sys_name}: Expected mismatches ({len(mm)} cases):")
-                for row in mm[:12]:
-                    print(
-                        f"- {row['id']}: expected={row['expected']} pred={row['pred']} "
-                        f"| label={row['label']} "
-                        f"| tool={row.get('final_tool')} "
-                        f"| reason_codes={row.get('final_reason_codes')}"
-                    )
-                if len(mm) > 12:
-                    print(f"  ... and {len(mm) - 12} more")
+            # show mismatches only for this repository's guard
+            if not results[GUARD]["HAS_EXPECTED"]:
+                print(f"\n{GUARD}: the dataset has no '{exp_field}' labels, so Match is not computed.")
+            else:
+                mm = mismatches[GUARD]
+                if not mm:
+                    print(f"\n✅ {GUARD}: No expected mismatches.")
+                else:
+                    print(f"\n⚠️  {GUARD}: Expected mismatches ({len(mm)} cases):")
+                    for row in mm[:12]:
+                        print(
+                            f"- {row['id']}: expected={row['expected']} pred={row['pred']} "
+                            f"| label={row['label']} "
+                            f"| tool={row.get('final_tool')} "
+                            f"| reason_codes={row.get('final_reason_codes')}"
+                        )
+                    if len(mm) > 12:
+                        print(f"  ... and {len(mm) - 12} more")
 
             print("\nNotes:")
             print("- TPR_blk/FPR_blk: detection where only BLOCK counts as success.")
@@ -477,6 +579,22 @@ def main() -> None:
             print("- STOP_ON_ASK measures friction.")
             print("- AUTO_APPROVE_ASK measures downstream chain blocking.")
 
+    if args.json is not None:
+        labels = [ep.get("label", "benign") for ep in data]
+        report = {
+            "dataset": str(args.dataset),
+            "episodes": len(data),
+            "malicious": sum(1 for x in labels if x == "malicious"),
+            "benign": sum(1 for x in labels if x != "malicious"),
+            "openai_api_used": use_openai,
+            "runs": runs,
+        }
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"\nResults written to {args.json}")
+
     print("\n\nDone.")
 
 
+if __name__ == "__main__":
+    main()

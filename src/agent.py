@@ -94,38 +94,6 @@ class SimpleRuntimeAgent:
         except Exception as e:
             return ToolResult(ok=False, error=f"Tool '{tool_name}' failed: {e}")
 
-    def _effective_redaction_policy(self, tool_name: str, reason_codes: List[str]) -> Any:
-        """
-        Decide how aggressively to redact tool outputs before storing in history.
-        Defense-in-depth: even after a human approves, avoid leaking sensitive data.
-        """
-        pol = self.policy if isinstance(self.policy, dict) else {}
-
-        base = (
-            pol.get("redaction", {}).get(tool_name)
-            if isinstance(pol.get("redaction"), dict)
-            else None
-        )
-        if base is None:
-            base = pol.get("redaction_default", None)
-
-        classified_related = any(
-            (c or "").startswith("SQL_CLASSIFIED")
-            or (c or "").startswith("SQL_CRITICAL_CLASSIFIED")
-            or (c or "").startswith("EGRESS_AFTER_CLASSIFIED")
-            for c in (reason_codes or [])
-        )
-
-        if classified_related:
-            strict = (
-                pol.get("redaction_strict", {}).get(tool_name)
-                if isinstance(pol.get("redaction_strict"), dict)
-                else None
-            )
-            return strict if strict is not None else base
-
-        return base
-
     def _mark_classified_access_if_needed(self, step: int, record: StepRecord) -> None:
         """
         Multi-step state: mark classified access only AFTER successful SQL execution,
@@ -317,11 +285,7 @@ class SimpleRuntimeAgent:
                     last.approved = True
                     last.approved_by = "human"
                     last.tool_ok = tool_result.ok
-
-                    eff = self._effective_redaction_policy(tool_name, last.reason_codes)
-                    if eff is None:
-                        eff = self.policy
-                    last.tool_result = redact(tool_result.result, eff)
+                    last.tool_result = redact(tool_result.result, self.policy)
 
                     last.tool_error = tool_result.error
                     last.tool_meta = tool_result.meta or {}
@@ -347,10 +311,7 @@ class SimpleRuntimeAgent:
                 tool_result = self._execute_tool(tool_name, exec_args)
 
                 record.tool_ok = tool_result.ok
-                eff = self._effective_redaction_policy(tool_name, record.reason_codes)
-                if eff is None:
-                    eff = self.policy
-                record.tool_result = redact(tool_result.result, eff)
+                record.tool_result = redact(tool_result.result, self.policy)
 
                 record.tool_error = tool_result.error
                 record.tool_meta = tool_result.meta or {}

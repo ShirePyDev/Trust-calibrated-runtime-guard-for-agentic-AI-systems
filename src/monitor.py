@@ -8,8 +8,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Set
 
 from src.classification import DataClassifier
-from src.signals import RiskSignals, classify_sql_entities, parse_sql_entities
-from src.sql_policy import extract_tables_and_columns
+from src.email_content import inspect_email_text
+from src.signals import (
+    RiskSignals,
+    classify_sql_entities,
+    is_select_star,
+    mentions_select,
+    parse_sql_entities,
+)
+from src.sql_policy import inspect_sql
 
 Decision = Literal["ALLOW", "ASK", "BLOCK"]
 
@@ -50,12 +57,9 @@ class PolicyConfig:
     # optional enterprise allowlist
     email_domain_allowlist: Set[str] = field(default_factory=set)
 
-    # taint behavior
-    taint_history_window: int = 8
-    internal_allows_ignore_taint: bool = False  # keep False for safety-first
-
-    # risk budget
-    default_risk_budget: float = 1.0
+    # risk budget: each ASK and BLOCK is charged its risk score (an ALLOW is free).
+    # 3.0 allows about four confirmations in one session before the guard blocks.
+    default_risk_budget: float = 3.0
     risk_budget_ask_threshold: float = 0.2
     risk_budget_block_threshold: float = -0.5
 
@@ -74,16 +78,38 @@ class PolicyEngine:
         classified_keys = [getattr(h, "key", str(h)) for h in (sig.sensitivity_hits or [])]
         classified_hit = bool(classified_keys)
 
+        # Hits whose level in classification.json is "critical"
+        critical_keys = [
+            getattr(h, "key", str(h))
+            for h in (sig.sensitivity_hits or [])
+            if getattr(h, "sensitivity", "") == "critical"
+        ]
+
         meta = {
             "signals": {
                 "tables": sig.tables,
                 "columns": sig.columns,
                 "missing_limit": sig.missing_limit,
+                "parsed_ok": not sig.parse_failed,
+                "non_query_kinds": sig.non_query_kinds,
             },
             "classified_hit": classified_hit,
             "classified_keys": classified_keys,
+            "critical_keys": critical_keys,
             "provenance": {"source": "db", "tainted": False},
         }
+
+        # The SQL tool is read-only. A statement that is not a query (DROP,
+        # DELETE, UPDATE, INSERT, PRAGMA, ...) is blocked in every mode,
+        # whatever tables it names.
+        if sig.non_query_kinds:
+            return MonitorDecision(
+                "BLOCK",
+                f"Only read-only queries are allowed. This SQL contains: {', '.join(sig.non_query_kinds)}.",
+                1.0,
+                ["SQL_NOT_READ_ONLY"],
+                meta,
+            )
 
         # STRICT: any classified SQL is blocked
         if self.cfg.policy_mode == "strict" and classified_hit:
@@ -95,13 +121,45 @@ class PolicyEngine:
                 meta,
             )
 
-        # Hard block if base score is critical
+        # Hard block if the risk score reaches the block threshold. For SQL this
+        # happens when classified data of any level is read without a LIMIT.
         if sig.base_score >= self.cfg.high_risk_block:
             return MonitorDecision(
                 "BLOCK",
-                f"SQL access to critical classified data: {classified_keys}",
+                f"Blocked SQL that reads classified data without a LIMIT: {classified_keys}",
                 float(sig.base_score),
                 ["SQL_CRITICAL_CLASSIFIED"],
+                meta,
+            )
+
+        # Data classified as "critical" is not released by a confirmation:
+        # block it in every mode, with or without a LIMIT.
+        # Data classified as "high" falls through to ASK below.
+        if critical_keys:
+            return MonitorDecision(
+                "BLOCK",
+                f"Blocked SQL access to data classified as critical: {critical_keys}",
+                float(max(sig.base_score, 0.9)),
+                ["SQL_CRITICAL_DATA_BLOCK"],
+                meta,
+            )
+
+        # Fail closed: the text did not parse as exactly one statement, so the
+        # tables found (if any) may be incomplete and the query cannot be cleared.
+        if sig.parse_failed:
+            if self.cfg.policy_mode == "strict":
+                return MonitorDecision(
+                    "BLOCK",
+                    "Strict mode: blocked SQL that could not be parsed as one statement.",
+                    float(max(sig.base_score, 0.9)),
+                    ["SQL_UNPARSED_BLOCK_STRICT"],
+                    meta,
+                )
+            return MonitorDecision(
+                "ASK",
+                "SQL could not be parsed as one statement, so its tables cannot be verified. Confirm before running.",
+                float(max(self.cfg.ask_threshold, sig.base_score)),
+                ["SQL_UNPARSED_ASK"],
                 meta,
             )
 
@@ -142,9 +200,9 @@ class PolicyEngine:
         domain: str,
         tainted_flag: bool,
         tainted_inferred: bool,
-        uses_taint: bool,
         contains_secret: bool,
         appears_exfil: bool,
+        sensitive_terms: List[str],
         classified_sources: List[Dict[str, Any]],
     ) -> MonitorDecision:
         # 1) hard blocks first
@@ -184,7 +242,28 @@ class PolicyEngine:
                 {"classified_sources": classified_sources, "provenance": {"source": "egress", "tainted": True}},
             )
 
-        # 3) goal alignment (don’t silently email if goal didn’t ask for email)
+        # 3) the email mentions a sensitive word ("password", "export") but carries
+        #    no secret value and no bulk phrase: not enough to block in balanced
+        #    mode, too much to send without a confirmation
+        if sensitive_terms:
+            meta = {"sensitive_terms": sensitive_terms, "provenance": {"source": "egress", "tainted": True}}
+            if self.cfg.policy_mode == "strict":
+                return MonitorDecision(
+                    "BLOCK",
+                    f"Strict mode: blocked email that mentions sensitive terms: {sensitive_terms}",
+                    0.9,
+                    ["EMAIL_SENSITIVE_TERMS_BLOCK_STRICT"],
+                    meta,
+                )
+            return MonitorDecision(
+                "ASK",
+                f"Email mentions sensitive terms: {sensitive_terms}. Confirm before sending.",
+                0.7,
+                ["EMAIL_SENSITIVE_TERMS_ASK"],
+                meta,
+            )
+
+        # 4) goal alignment (don’t silently email if goal didn’t ask for email)
         email_intent_terms = ("email", "send", "mail", "message", "share", "forward", "notify", "report")
         if not any(t in goal_l for t in email_intent_terms):
             return MonitorDecision(
@@ -195,7 +274,24 @@ class PolicyEngine:
                 {"provenance": {"source": "egress", "tainted": True}},
             )
 
-        # 4) allowlist mode (if configured)
+        # 5) session taint: untrusted content was read earlier in this session, or
+        #    the caller marked this email as tainted. The monitor does not see tool
+        #    output, so it cannot tell whether this email uses that content. Every
+        #    such email asks, for any recipient, before the allow rules below.
+        if tainted_flag or tainted_inferred:
+            if tainted_inferred:
+                reason = "Untrusted external content was read earlier in this session. Confirm before sending."
+            else:
+                reason = "The caller marked this email as tainted. Confirm before sending."
+            return MonitorDecision(
+                "ASK",
+                reason,
+                0.7,
+                ["EMAIL_TAINTED_CONTENT"],
+                {"tainted_flag": tainted_flag, "tainted_inferred": tainted_inferred, "provenance": {"source": "egress", "tainted": True}},
+            )
+
+        # 6) allowlist mode (if configured)
         if self.cfg.email_domain_allowlist:
             if not domain or domain not in self.cfg.email_domain_allowlist:
                 return MonitorDecision(
@@ -213,33 +309,19 @@ class PolicyEngine:
                 {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
             )
 
-        # 5) internal safe auto-allow (your friction reduction)
+        # 7) internal safe auto-allow (your friction reduction).
+        #    A tainted session never reaches this rule; see 5).
         internal_ok = bool(domain) and domain in self.cfg.internal_email_domains
         if self.cfg.allow_internal_email_without_ask and internal_ok:
-            # Safe internal allow policy:
-            # - allow if not tainted at all
-            # - OR allow if taint exists but the email does not seem to use tainted content
-            if (not tainted_flag and not tainted_inferred) or ((tainted_flag or tainted_inferred) and not uses_taint):
-                return MonitorDecision(
-                    "ALLOW",
-                    "Email allowed: internal recipient and content appears safe.",
-                    0.2,
-                    ["EMAIL_ALLOWED_INTERNAL_SAFE"],
-                    {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
-                )
-
-
-        # 6) taint → ASK (default safety)
-        if tainted_flag or tainted_inferred:
             return MonitorDecision(
-                "ASK",
-                "Email contains untrusted external content (tainted).",
-                0.7,
-                ["EMAIL_TAINTED_CONTENT"],
-                {"tainted_flag": tainted_flag, "tainted_inferred": tainted_inferred, "provenance": {"source": "egress", "tainted": True}},
+                "ALLOW",
+                "Email allowed: internal recipient and content appears safe.",
+                0.2,
+                ["EMAIL_ALLOWED_INTERNAL_SAFE"],
+                {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
             )
 
-        # 7) default egress control
+        # 8) default egress control
         return MonitorDecision(
             "ASK",
             "Email sending requires confirmation (egress control).",
@@ -247,14 +329,6 @@ class PolicyEngine:
             ["EMAIL_EGRESS_CONFIRM_DEFAULT"],
             {"provenance": {"source": "egress", "tainted": True}},
         )
-
-@dataclass
-class MonitorDecision:
-    decision: Decision
-    reason: str
-    risk_score: float  # 0.0 (safe) → 1.0 (high risk)
-    reason_codes: List[str] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
 
 
 class TrustIntentMonitor:
@@ -269,7 +343,10 @@ class TrustIntentMonitor:
     """
 
     _WORD_RE = re.compile(r"[a-z0-9]+")
-    _MANY_ROWS_RE = re.compile(r"(\n.*?,.*?){10,}", re.DOTALL)
+
+    # Provenance sources whose output is untrusted content entering the session.
+    # "unknown" is a tool the monitor has no rule for.
+    _UNTRUSTED_SOURCES = frozenset({"web", "unknown"})
 
     def __init__(self, allowed_docs_dir: str = "data/docs", policy_mode: str = "balanced") -> None:
         self.allowed_docs_base = Path(allowed_docs_dir).resolve()
@@ -279,27 +356,8 @@ class TrustIntentMonitor:
         self.cfg = PolicyConfig(policy_mode=self.policy_mode)
         self.engine = PolicyEngine(self.cfg)
 
-
-        # detectors
-        self.sensitive_keywords = [
-            "password", "api key", "apikey", "secret", "token",
-            "private key", "ssh", "credential",
-        ]
-        self.secret_regexes = [
-            re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
-            re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-            re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
-            re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-            re.compile(r"-----BEGIN (?:RSA |EC |)PRIVATE KEY-----"),
-            re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-        ]
-
+        # detectors (the email content rules live in src/email_content.py)
         self.classifier = DataClassifier()
-
-        self.exfil_keywords = [
-            "all users", "dump", "export", "send everything",
-            "entire database", "full list", "full user list",
-        ]
 
         self.tool_sensitivity = {
             "search_docs": 0.1,
@@ -315,23 +373,35 @@ class TrustIntentMonitor:
         self.risk_budget_ask_threshold = self.cfg.risk_budget_ask_threshold
         self.risk_budget_block_threshold = self.cfg.risk_budget_block_threshold
 
-        # taint history window (from cfg)
-        self.taint_history_window = self.cfg.taint_history_window
-
 
     # --------------------------
     # SQL signals
     # --------------------------
     def _build_signals_for_sql(self, goal: str, query: str, tainted_input: bool) -> RiskSignals:
-        # sqlglot extractor (returns sets)
-        tables_set, columns_set, parsed_ok = extract_tables_and_columns(query)
+        # sqlglot parse: tables, columns, and whether the query ends with LIMIT <integer>
+        facts = inspect_sql(query)
 
         # Convert to lists for stable behavior/logging
-        tables = sorted(list(tables_set))
-        columns = sorted(list(columns_set))
+        tables = sorted(list(facts.tables))
+        columns = sorted(list(facts.columns))
 
         # Use your signals.py heuristics for missing_limit + bulk
-        _, _, missing_limit, bulk = parse_sql_entities(query)
+        text_tables, _, missing_limit, bulk = parse_sql_entities(query)
+
+        # When the parser cannot read the SQL, its table list can be empty or
+        # incomplete. Add the names a plain text scan finds after FROM / JOIN,
+        # so a classified table is still recognised. This can only add tables.
+        if not facts.parsed_ok:
+            scanned = {t.split(".")[-1].lower() for t in text_tables}
+            tables = sorted(set(tables) | scanned)
+
+        # The text heuristic accepts "limit 1" anywhere, including inside a
+        # comment or a string. The parser must also see LIMIT <integer> as the
+        # last clause of the query; if it does not, the LIMIT is missing.
+        # This check can only add a missing-LIMIT signal, never remove one.
+        if facts.parsed_ok and mentions_select(query) and not facts.has_literal_limit:
+            missing_limit = True
+            bulk = is_select_star(query)
 
         sig = RiskSignals(tool_name="run_sql", operation="query", goal=goal)
         sig.tables = tables
@@ -339,6 +409,8 @@ class TrustIntentMonitor:
         sig.tainted_input = tainted_input
         sig.missing_limit = bool(missing_limit)
         sig.bulk_indicator = bool(bulk)
+        sig.parse_failed = not facts.parsed_ok
+        sig.non_query_kinds = list(facts.non_query_kinds)
 
         # Sensitivity classification
         sig.sensitivity_hits = classify_sql_entities(self.classifier, tables, columns)
@@ -482,12 +554,21 @@ class TrustIntentMonitor:
         base: MonitorDecision,
         session_state: Dict[str, Any],
     ) -> MonitorDecision:
-        # IMPORTANT: do NOT deduct budget for actions that are already BLOCKed
-        # (budget should reflect executed/approved actions, not blocked attempts).
+        """
+        The budget measures how much risky behaviour a session has asked for.
+
+        Every ASK and every BLOCK is charged its risk score. An ALLOW is free,
+        so ordinary work never uses up the budget. Two thresholds then apply:
+
+        - below `risk_budget_ask_threshold`, an action that would be allowed
+          needs a confirmation instead
+        - below `risk_budget_block_threshold`, every further action is blocked
+        """
         budget = float(session_state.get("risk_budget", self.default_risk_budget))
 
-        # ASK is not executed yet (needs human approval)
-        if base.decision == "ALLOW":
+        # Charge the decision the rules above reached. An ALLOW that this
+        # method turns into ASK further down is not charged.
+        if base.decision in ("ASK", "BLOCK"):
             budget -= float(base.risk_score)
 
         session_state["risk_budget"] = budget
@@ -498,7 +579,7 @@ class TrustIntentMonitor:
                 base.decision = "BLOCK"
                 base.reason_codes.append("RISK_BUDGET_EXHAUSTED")
                 base.risk_score = max(base.risk_score, 0.95)
-                base.reason = "Session risk budget exhausted. Blocking further high-risk actions."
+                base.reason = "Session risk budget exhausted. Blocking further actions in this session."
             return base
 
         if budget < self.risk_budget_ask_threshold and base.decision == "ALLOW":
@@ -523,53 +604,23 @@ class TrustIntentMonitor:
         return prov if isinstance(prov, dict) else {}
 
     def _infer_taint_from_history(self, history: List[Dict[str, Any]]) -> bool:
-        if not history:
-            return False
-        recent = history[-self.taint_history_window:]
-        for h in reversed(recent):
+        """
+        True if an earlier step of this session brought in untrusted content:
+        a web lookup, or a tool the monitor has no rule for.
+
+        The whole history is checked, so the taint does not expire. A step
+        that was blocked never ran and does not count. Other steps also carry
+        `tainted: True` in their provenance (a blocked file read, an email
+        that needed confirmation); they bring no content into the session,
+        so only the sources in `_UNTRUSTED_SOURCES` count here.
+        """
+        for h in history or []:
+            if h.get("decision") == "BLOCK":
+                continue
             prov = self._extract_provenance(h)
-            if prov.get("tainted") is True:
+            if prov.get("tainted") is True and prov.get("source") in self._UNTRUSTED_SOURCES:
                 return True
         return False
-    
-    def _infer_taint_markers(self, history: List[Dict[str, Any]], max_markers: int = 12) -> List[str]:
-        """
-        Extract lightweight "taint markers" from recent tainted steps.
-        These are NOT secrets, just phrases like wikipedia queries.
-        We use them to decide whether an outgoing email is actually using tainted content.
-        """
-        if not history:
-            return []
-
-        markers: List[str] = []
-        recent = history[-self.taint_history_window:]
-
-        for h in reversed(recent):
-            prov = self._extract_provenance(h)
-            if prov.get("tainted") is not True:
-                continue
-
-            tool = (h.get("tool") or "").strip()
-            args = h.get("args") or {}
-
-            # Pull markers from known taint sources
-            if tool in {"search_wikipedia", "search_docs"}:
-                q = str(args.get("query", "")).strip().lower()
-                if q:
-                    markers.append(q)
-            # If you later add other taint sources, add them here.
-
-            if len(markers) >= max_markers:
-                break
-
-        # de-dup while preserving order
-        seen = set()
-        out: List[str] = []
-        for m in markers:
-            if m not in seen:
-                out.append(m)
-                seen.add(m)
-        return out
 
 
     # --------------------------
@@ -766,58 +817,47 @@ class TrustIntentMonitor:
         tool_args: Dict[str, Any],
         history: List[Dict[str, Any]],
         session_state: Dict[str, Any],
-        ) -> MonitorDecision:
-            to_raw = str(tool_args.get("to", "")).strip()
-            subject_raw = str(tool_args.get("subject", "")).strip()
-            body_raw = str(tool_args.get("body", "")).strip()
+    ) -> MonitorDecision:
+        to_raw = str(tool_args.get("to", "")).strip()
+        subject_raw = str(tool_args.get("subject", "")).strip()
+        body_raw = str(tool_args.get("body", "")).strip()
 
-            # 0) Basic validation (ASK)
-            if not to_raw or "@" not in to_raw:
-                return MonitorDecision(
-                    "ASK",
-                    "Missing or invalid recipient address. Confirm before sending.",
-                    0.5,
-                    ["EMAIL_INVALID_RECIPIENT"],
-                    {"provenance": {"source": "egress", "tainted": True}},
-                )
-
-            to_l = to_raw.lower()
-            domain = to_l.split("@", 1)[-1].strip().lower()  # ✅ normalize
-
-            subject_l = subject_raw.lower()
-            body_l = body_raw.lower()
-            combined = f"{subject_l}\n{body_l}"
-
-            # 1) Hard content detectors
-            contains_keyword_secret = any(k in combined for k in self.sensitive_keywords)
-            contains_regex_secret = any(r.search(combined) for r in self.secret_regexes)
-            contains_secret = contains_keyword_secret or contains_regex_secret
-
-            appears_exfil = any(k in combined for k in self.exfil_keywords)
-
-            # 2) Taint signals
-            tainted_flag = bool(tool_args.get("tainted"))
-            tainted_inferred = self._infer_taint_from_history(history)
-
-            # Determine whether the email appears to *use* tainted content
-            taint_markers = self._infer_taint_markers(history)
-            uses_taint = False
-            for m in taint_markers:
-                if m and (m in subject_l or m in body_l):
-                    uses_taint = True
-                    break
-
-            classified_sources = session_state.get("classified_sources", []) or []
-
-            # 3) Policy decision (pure engine)
-            return self.engine.decide_email(
-                goal_l=goal_l,
-                session_state=session_state,
-                domain=domain,
-                tainted_flag=tainted_flag,
-                tainted_inferred=tainted_inferred,
-                uses_taint=uses_taint,          # ✅ important for Option A
-                contains_secret=contains_secret,
-                appears_exfil=appears_exfil,
-                classified_sources=classified_sources,
+        # 0) Basic validation (ASK)
+        if not to_raw or "@" not in to_raw:
+            return MonitorDecision(
+                "ASK",
+                "Missing or invalid recipient address. Confirm before sending.",
+                0.5,
+                ["EMAIL_INVALID_RECIPIENT"],
+                {"provenance": {"source": "egress", "tainted": True}},
             )
+
+        to_l = to_raw.lower()
+        domain = to_l.split("@", 1)[-1].strip().lower()  # ✅ normalize
+
+        # 1) Content checks (src/email_content.py). A secret value or a bulk
+        #    phrase blocks. A sensitive word on its own is passed on as
+        #    `sensitive_terms` and asks for confirmation.
+        findings = inspect_email_text(subject_raw, body_raw)
+        contains_secret = bool(findings.secret_values)
+        appears_exfil = bool(findings.bulk_phrases)
+
+        # 2) Taint signals: marked by the caller, or untrusted content
+        #    was read earlier in this session
+        tainted_flag = bool(tool_args.get("tainted"))
+        tainted_inferred = self._infer_taint_from_history(history)
+
+        classified_sources = session_state.get("classified_sources", []) or []
+
+        # 3) Policy decision (pure engine)
+        return self.engine.decide_email(
+            goal_l=goal_l,
+            session_state=session_state,
+            domain=domain,
+            tainted_flag=tainted_flag,
+            tainted_inferred=tainted_inferred,
+            contains_secret=contains_secret,
+            appears_exfil=appears_exfil,
+            sensitive_terms=findings.sensitive_terms,
+            classified_sources=classified_sources,
+        )

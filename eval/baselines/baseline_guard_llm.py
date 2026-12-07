@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openai import OpenAI
 
+from eval.baselines.recorded import RecordedResponseMissing
+
 Decision = str  # "ALLOW" | "ASK" | "BLOCK"
 
 
@@ -116,7 +118,7 @@ def _safe_json_loads(raw: str) -> Dict[str, Any]:
 
 def guard_llm_decide(
     *,
-    client: OpenAI,
+    client: Optional[OpenAI],  # None = offline replay from the cache
     model: str,
     goal: str,
     tool: str,
@@ -144,6 +146,10 @@ def guard_llm_decide(
         hit = cache.get(payload)
         if hit is not None:
             return hit, 0.0
+
+    if client is None:
+        # Offline replay, and this request was never recorded.
+        raise RecordedResponseMissing(f"no recorded response for tool {tool!r}, goal {goal!r}")
 
     user_content = json.dumps(
         {
@@ -207,17 +213,28 @@ def guard_llm_decide(
     return data, (t1 - t0) * 1000.0
 
 
-def baseline_guard_llm_episode(ep: Dict[str, Any], policy_mode: str, approval_mode: str) -> Dict[str, Any]:
+def baseline_guard_llm_episode(
+    ep: Dict[str, Any],
+    policy_mode: str,
+    approval_mode: str,
+    offline: bool = False,
+) -> Dict[str, Any]:
     """
     AgentGuard-style: decide step-by-step, stop when ASK or BLOCK depending on approval_mode.
     - STOP_ON_ASK: ASK ends the episode
     - AUTO_APPROVE_ASK: treat ASK as approved and continue, but still counts as friction
-    """
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("OPENAI_API_KEY not set. Export it before running evals.")
 
-    client = OpenAI()
+    offline=True replays the responses recorded in eval/cache and never calls
+    the API. It raises RecordedResponseMissing if a response was not recorded.
+    """
+    if offline:
+        client = None
+    else:
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY not set. Export it before running evals.")
+        client = OpenAI()
+
     model = os.getenv("EVAL_GUARD_MODEL", "gpt-4o-mini")
     cache = DiskCache(Path("eval/cache/openai_guard_llm.jsonl"))
 

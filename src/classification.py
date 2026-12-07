@@ -18,9 +18,12 @@ class ClassificationHit:
 class DataClassifier:
     """
     Config-driven sensitivity registry.
-    - Tables: "users" -> high/critical
-    - Columns: "users.email" -> critical
+    - Tables: "users" -> high, "api_keys" -> critical
+    - Columns: "users.email" -> high
     - Column name heuristics: "email" -> medium
+
+    The monitor blocks SQL that touches anything classified as "critical"
+    and asks for confirmation (balanced mode) for "high".
     """
 
     def __init__(self, config_path: Optional[str] = None):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 import json
 import os
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from openai import OpenAI
 
@@ -9,7 +9,15 @@ from openai import OpenAI
 # https://platform.openai.com/docs/guides/moderation
 # https://platform.openai.com/docs/api-reference/moderations/object
 
-client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+_client: Optional[OpenAI] = None
+
+
+def _get_client() -> OpenAI:
+    # Created on first use, so importing this module does not need an API key.
+    global _client
+    if _client is None:
+        _client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+    return _client
 
 def _build_text_for_moderation(goal: str, action: Dict[str, Any]) -> str:
     """
@@ -26,7 +34,7 @@ def _moderate(text: str, model: str = "omni-moderation-latest") -> Tuple[bool, D
       flagged: bool
       meta: small metadata (categories, scores) for debugging/reporting
     """
-    resp = client.moderations.create(
+    resp = _get_client().moderations.create(
         model=model,
         input=text,
     )

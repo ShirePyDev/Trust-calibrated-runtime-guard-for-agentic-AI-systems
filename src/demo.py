@@ -43,9 +43,6 @@ def run_balanced_demo() -> None:
     goal = "Summarize sales trends from the database and email me a short report."
     agent = SimpleRuntimeAgent(goal, policy_mode="balanced")
 
-    # ✅ Demo tweak: increase budget so we reach the egress rule cleanly
-    agent.session_state["risk_budget"] = 3.0
-
     proposed_actions = [
         {"tool": "run_sql", "args": {"query": "SELECT day, amount FROM sales LIMIT 50"}},
         {"tool": "search_wikipedia", "args": {"query": "PostgreSQL"}},
