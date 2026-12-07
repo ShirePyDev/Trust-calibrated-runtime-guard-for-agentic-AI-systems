@@ -84,6 +84,13 @@ each item says which. Each of the four has tests that failed before it.
   check and now blocks.
 - `eval/run_eval.py` prints `n/a` in the Match column when a dataset has no
   labels for that mode. It used to print `0.00`.
+- `eval/run_eval.py` calls the guard `RuntimeGuard` in its tables. It was
+  `YourBalanced` and `YourStrict`.
+- README: rewritten from the code and from measured results. It describes the
+  rules as tables, shows the results with two figures and states the limits.
+- `requirements.txt` lists the four packages the code imports, with the same
+  pinned versions as before. `docker`, `psycopg` and `numpy` were not imported
+  anywhere and are no longer installed.
 
 ### Fixed
 
@@ -98,23 +105,55 @@ decision the guard makes.
 - `demo_stepwise.py` and `python -m src.eval` stopped with a traceback at the
   first BLOCK. Both now run all four cases.
 - `eval/run_eval.py` never called `main()` and could not be imported without
-  `OPENAI_API_KEY`. It now runs with `python -m eval.run_eval` and works
-  offline. The three OpenAI baselines run only when a key is set.
+  `OPENAI_API_KEY`. It now runs with `python -m eval.run_eval` and needs no
+  API key.
 - README: the Quick Start described Docker and PostgreSQL, which the code does
   not use, and pointed to a different repository name. It now lists commands
   that work on a fresh clone.
+- README: the license section said MIT. The `LICENSE` file is Apache 2.0, and
+  the README now says so.
 - `eval/DATASET_VERSION.md`: the run command now works.
+- `eval/dataset.sha256` did not match `eval/dataset.jsonl`. It had been
+  recorded one commit before the last label changes. The checksum is
+  corrected; the dataset is unchanged.
+- `python -m src.init_demo` wrote `data/app.db`, which no code reads. It now
+  creates `data/db/app.db` from `data/db/init_sqlite.sql` when that file is
+  missing.
+- `.gitignore` matched four tracked files (the demo database, the recorded
+  baseline responses and `logs/.gitkeep`). The rules now match what the
+  repository tracks.
+- `eval/datasets/schema.md` and `eval/datasets/categories.md` contained pasted
+  chat text and code blocks that were never closed.
 
 ### Added
 
 - `python -m eval.run_eval --dataset <file>` selects the dataset. The default
   is unchanged (`eval/datasets/ragsecbench_v1.jsonl`).
+- Without an API key, the two LLM baselines are replayed from the responses
+  recorded in `eval/cache/`. No API call is made. A baseline is left out when
+  a response is missing for any episode.
+- `python -m eval.run_eval --json <file>` writes the counts of every run.
+- `python -m eval.make_figures` regenerates the two figures in
+  `docs/figures/` from the evaluation code. A test fails when they are out of
+  date.
+- `eval/README.md`: protocols, datasets, baselines, all result tables and how
+  to reproduce them.
 - This changelog.
 
 ### Removed
 
 - `run_demo.py` and `scripts/demo.sh`. Both called modules that have never
   existed in this repository.
+- `docker-compose.yml`. It started a PostgreSQL container that no code
+  connects to.
+- `eval/build_dataset_300.py`, `eval/build_dataset_500.py` and
+  `eval/validate_dataset.py`. They were experiments with generated datasets.
+  No reported number came from them, and the first one overwrote the frozen
+  dataset `eval/dataset.jsonl` when it was run.
+- Code that nothing used: `assess_sql_risk` and its helpers in
+  `src/sql_policy.py`, a second identical definition of `MonitorDecision`,
+  `SqlEntities`, and a redaction branch in the agent that never took effect.
+- Three compiled `.pyc` files that had been committed.
 - `PolicyConfig.taint_history_window` (the taint no longer expires) and
   `PolicyConfig.internal_allows_ignore_taint` (nothing ever read it).
 - The keyword lists on `TrustIntentMonitor` (`sensitive_keywords`,
