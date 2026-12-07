@@ -44,6 +44,7 @@ class RiskSignals:
     bulk_indicator: bool = False
     missing_limit: bool = False
     parse_failed: bool = False  # the SQL did not parse as exactly one statement
+    non_query_kinds: List[str] = field(default_factory=list)  # statements that are not queries (DROP, DELETE, ...)
 
     # Provenance / context
     tainted_input: bool = False

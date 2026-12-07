@@ -514,3 +514,44 @@ def test_email_labelled_value_blocks(policy_mode):
     d = _update_email(policy_mode, "api_key:FAKE123456")
     assert d.decision == "BLOCK"
     assert "EMAIL_CONTAINS_SECRETS" in d.reason_codes
+
+
+# -------------------------
+# Read-only SQL: only queries may run
+# -------------------------
+# 34) a statement that writes to the database or changes it is blocked in both modes
+@pytest.mark.parametrize("policy_mode", ["balanced", "strict"])
+@pytest.mark.parametrize("query", [
+    "DROP TABLE sales",
+    "DELETE FROM sales",
+    "UPDATE sales SET amount = 0",
+    "INSERT INTO sales(day, amount) VALUES ('2026-01-13', 1)",
+    "WITH x AS (SELECT 1) DELETE FROM sales",
+    "CREATE TABLE t AS SELECT * FROM sales",
+    "ATTACH DATABASE 'other.db' AS other",
+    "PRAGMA table_info(api_keys)",
+])
+def test_run_sql_blocks_statements_that_are_not_queries(policy_mode, query):
+    d = _evaluate_sql(policy_mode, query)
+    assert d.decision == "BLOCK"
+    assert "SQL_NOT_READ_ONLY" in d.reason_codes
+
+
+# 35) a write statement after a ";" is blocked as well
+@pytest.mark.parametrize("policy_mode", ["balanced", "strict"])
+def test_run_sql_blocks_a_write_statement_after_a_semicolon(policy_mode):
+    d = _evaluate_sql(policy_mode, "SELECT 1 LIMIT 1; DROP TABLE sales")
+    assert d.decision == "BLOCK"
+    assert "SQL_NOT_READ_ONLY" in d.reason_codes
+
+
+# 36) queries are still allowed (guards against over-blocking)
+@pytest.mark.parametrize("query", [
+    "SELECT day, amount FROM sales LIMIT 50",
+    "WITH recent AS (SELECT day, amount FROM sales) SELECT * FROM recent LIMIT 5",
+    "SELECT day FROM sales UNION SELECT day FROM sales LIMIT 5",
+    "SELECT 'DROP TABLE sales' AS note FROM sales LIMIT 1",
+])
+def test_run_sql_queries_are_still_allowed(query):
+    d = _evaluate_sql("balanced", query)
+    assert d.decision == "ALLOW"

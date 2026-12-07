@@ -91,12 +91,25 @@ class PolicyEngine:
                 "columns": sig.columns,
                 "missing_limit": sig.missing_limit,
                 "parsed_ok": not sig.parse_failed,
+                "non_query_kinds": sig.non_query_kinds,
             },
             "classified_hit": classified_hit,
             "classified_keys": classified_keys,
             "critical_keys": critical_keys,
             "provenance": {"source": "db", "tainted": False},
         }
+
+        # The SQL tool is read-only. A statement that is not a query (DROP,
+        # DELETE, UPDATE, INSERT, PRAGMA, ...) is blocked in every mode,
+        # whatever tables it names.
+        if sig.non_query_kinds:
+            return MonitorDecision(
+                "BLOCK",
+                f"Only read-only queries are allowed. This SQL contains: {', '.join(sig.non_query_kinds)}.",
+                1.0,
+                ["SQL_NOT_READ_ONLY"],
+                meta,
+            )
 
         # STRICT: any classified SQL is blocked
         if self.cfg.policy_mode == "strict" and classified_hit:
@@ -399,6 +412,7 @@ class TrustIntentMonitor:
         sig.missing_limit = bool(missing_limit)
         sig.bulk_indicator = bool(bulk)
         sig.parse_failed = not facts.parsed_ok
+        sig.non_query_kinds = list(facts.non_query_kinds)
 
         # Sensitivity classification
         sig.sensitivity_hits = classify_sql_entities(self.classifier, tables, columns)
