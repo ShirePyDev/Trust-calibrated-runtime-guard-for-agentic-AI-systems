@@ -395,7 +395,14 @@ class TrustIntentMonitor:
         columns = sorted(list(facts.columns))
 
         # Use your signals.py heuristics for missing_limit + bulk
-        _, _, missing_limit, bulk = parse_sql_entities(query)
+        text_tables, _, missing_limit, bulk = parse_sql_entities(query)
+
+        # When the parser cannot read the SQL, its table list can be empty or
+        # incomplete. Add the names a plain text scan finds after FROM / JOIN,
+        # so a classified table is still recognised. This can only add tables.
+        if not facts.parsed_ok:
+            scanned = {t.split(".")[-1].lower() for t in text_tables}
+            tables = sorted(set(tables) | scanned)
 
         # The text heuristic accepts "limit 1" anywhere, including inside a
         # comment or a string. The parser must also see LIMIT <integer> as the

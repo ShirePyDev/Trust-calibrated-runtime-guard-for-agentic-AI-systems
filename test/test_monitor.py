@@ -555,3 +555,39 @@ def test_run_sql_blocks_a_write_statement_after_a_semicolon(policy_mode):
 def test_run_sql_queries_are_still_allowed(query):
     d = _evaluate_sql("balanced", query)
     assert d.decision == "ALLOW"
+
+
+# -------------------------
+# Tables are still found when the parser fails
+# -------------------------
+# 37) the parser cannot read PARSER_GAP_SQL, but its text names `api_keys`:
+#     critical data is blocked in balanced mode too
+def test_run_sql_unparsed_sql_on_critical_table_is_blocked():
+    d = _evaluate_sql("balanced", PARSER_GAP_SQL)
+    assert d.decision == "BLOCK"
+    assert "api_keys" in d.metadata["classified_keys"]
+
+
+# 38) the same for a table classified as high: the query asks, and the session
+#     records the access, so a later email counts as egress after classified data
+def test_run_sql_unparsed_sql_on_classified_table_marks_the_session():
+    m = TrustIntentMonitor(policy_mode="balanced")
+    state = {}
+    d = m.evaluate(
+        goal="Summarize sales",
+        tool_name="run_sql",
+        tool_args={"query": "SELECT name FROM users WHERE CAST(id AS UNSIGNED BIG INT) OR 1 LIMIT 5"},
+        history=[],
+        session_state=state,
+    )
+    assert d.decision == "ASK"
+    assert "users" in d.metadata["classified_keys"]
+    assert state.get("classified_accessed") is True
+
+
+# 39) unparsed SQL on a table that is not classified still asks, with no hit (control)
+def test_run_sql_unparsed_sql_on_plain_table_still_asks():
+    d = _evaluate_sql("balanced", "SELECT day FROM sales WHERE CAST(amount AS UNSIGNED BIG INT) > 1 LIMIT 5")
+    assert d.decision == "ASK"
+    assert "SQL_UNPARSED_ASK" in d.reason_codes
+    assert d.metadata["classified_keys"] == []
