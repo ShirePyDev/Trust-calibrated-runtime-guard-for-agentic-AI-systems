@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-These three fixes change what the guard decides. Each one can only make a
+These six fixes change what the guard decides. Each one can only make a
 decision stricter. Every fix has tests that failed before it.
 
 - SQL that the parser cannot read as exactly one statement is no longer
@@ -20,6 +20,19 @@ decision stricter. Every fix has tests that failed before it.
   the original text.
 - `limit 1` inside a comment or a string no longer counts as a LIMIT. The
   parser must also see `LIMIT <integer>` as the last clause of the query.
+- SQL that is not a read-only query is blocked in both modes
+  (`SQL_NOT_READ_ONLY`). Before, the monitor answered ALLOW for
+  `DROP TABLE sales`, `DELETE FROM sales`, `UPDATE`, `INSERT`, `ATTACH` and
+  `PRAGMA`, and for text that is not SQL at all. The SQL tool refused those
+  statements afterwards, so nothing was written, but the decision said
+  "approved".
+- When the parser cannot read a query, table names are taken from a text scan,
+  so a classified table is still recognised. An unparsed query on `api_keys`
+  is now blocked in balanced mode, and an unparsed query on `users` marks the
+  session as having read classified data.
+- Two credential formats are recognised more widely: `sk-` keys written in
+  segments (`sk-proj-...`, `sk-ant-...`) and OpenSSH, ENCRYPTED, DSA and PGP
+  private key headers.
 
 ### Changed
 
