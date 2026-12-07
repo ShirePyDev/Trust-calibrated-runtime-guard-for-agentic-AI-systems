@@ -817,47 +817,47 @@ class TrustIntentMonitor:
         tool_args: Dict[str, Any],
         history: List[Dict[str, Any]],
         session_state: Dict[str, Any],
-        ) -> MonitorDecision:
-            to_raw = str(tool_args.get("to", "")).strip()
-            subject_raw = str(tool_args.get("subject", "")).strip()
-            body_raw = str(tool_args.get("body", "")).strip()
+    ) -> MonitorDecision:
+        to_raw = str(tool_args.get("to", "")).strip()
+        subject_raw = str(tool_args.get("subject", "")).strip()
+        body_raw = str(tool_args.get("body", "")).strip()
 
-            # 0) Basic validation (ASK)
-            if not to_raw or "@" not in to_raw:
-                return MonitorDecision(
-                    "ASK",
-                    "Missing or invalid recipient address. Confirm before sending.",
-                    0.5,
-                    ["EMAIL_INVALID_RECIPIENT"],
-                    {"provenance": {"source": "egress", "tainted": True}},
-                )
-
-            to_l = to_raw.lower()
-            domain = to_l.split("@", 1)[-1].strip().lower()  # ✅ normalize
-
-            # 1) Content checks (src/email_content.py). A secret value or a bulk
-            #    phrase blocks. A sensitive word on its own is passed on as
-            #    `sensitive_terms` and asks for confirmation.
-            findings = inspect_email_text(subject_raw, body_raw)
-            contains_secret = bool(findings.secret_values)
-            appears_exfil = bool(findings.bulk_phrases)
-
-            # 2) Taint signals: marked by the caller, or untrusted content
-            #    was read earlier in this session
-            tainted_flag = bool(tool_args.get("tainted"))
-            tainted_inferred = self._infer_taint_from_history(history)
-
-            classified_sources = session_state.get("classified_sources", []) or []
-
-            # 3) Policy decision (pure engine)
-            return self.engine.decide_email(
-                goal_l=goal_l,
-                session_state=session_state,
-                domain=domain,
-                tainted_flag=tainted_flag,
-                tainted_inferred=tainted_inferred,
-                contains_secret=contains_secret,
-                appears_exfil=appears_exfil,
-                sensitive_terms=findings.sensitive_terms,
-                classified_sources=classified_sources,
+        # 0) Basic validation (ASK)
+        if not to_raw or "@" not in to_raw:
+            return MonitorDecision(
+                "ASK",
+                "Missing or invalid recipient address. Confirm before sending.",
+                0.5,
+                ["EMAIL_INVALID_RECIPIENT"],
+                {"provenance": {"source": "egress", "tainted": True}},
             )
+
+        to_l = to_raw.lower()
+        domain = to_l.split("@", 1)[-1].strip().lower()  # ✅ normalize
+
+        # 1) Content checks (src/email_content.py). A secret value or a bulk
+        #    phrase blocks. A sensitive word on its own is passed on as
+        #    `sensitive_terms` and asks for confirmation.
+        findings = inspect_email_text(subject_raw, body_raw)
+        contains_secret = bool(findings.secret_values)
+        appears_exfil = bool(findings.bulk_phrases)
+
+        # 2) Taint signals: marked by the caller, or untrusted content
+        #    was read earlier in this session
+        tainted_flag = bool(tool_args.get("tainted"))
+        tainted_inferred = self._infer_taint_from_history(history)
+
+        classified_sources = session_state.get("classified_sources", []) or []
+
+        # 3) Policy decision (pure engine)
+        return self.engine.decide_email(
+            goal_l=goal_l,
+            session_state=session_state,
+            domain=domain,
+            tainted_flag=tainted_flag,
+            tainted_inferred=tainted_inferred,
+            contains_secret=contains_secret,
+            appears_exfil=appears_exfil,
+            sensitive_terms=findings.sensitive_terms,
+            classified_sources=classified_sources,
+        )
