@@ -66,9 +66,28 @@ def test_labelled_value_is_a_secret_value(body):
     "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiJ0ZXN0In0" + "." + "c2lnbmF0dXJlLXBsYWNlaG9sZGVy",
     "-----BEGIN RSA " + "PRIVATE KEY-----",
     "ghp_" + "AbCdEf0123456789AbCdEf0123456789abcd",
-], ids=["aws_key_id", "jwt", "pem_header", "github_token"])
+    "sk-" + "proj-" + "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0dF",
+    "sk-" + "ant-api03-" + "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0dF",
+    "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
+    "-----BEGIN ENCRYPTED " + "PRIVATE KEY-----",
+], ids=[
+    "aws_key_id", "jwt", "pem_header", "github_token",
+    "sk_key_with_project_segment", "sk_key_with_vendor_segment", "openssh_header", "encrypted_pem_header",
+])
 def test_known_key_format_is_a_secret_value(body):
     assert _inspect(body).secret_values == ["key format"]
+
+
+# 4b) text that only looks similar is not a key (guards against over-blocking)
+@pytest.mark.parametrize("body", [
+    "The ask-me-anything-session-2026-is-in-room-b.",   # "sk-" inside a longer word
+    "The desk-booking-system-v2-rollout-is-on-track.",
+    "We use sk-learn for the baseline.",                # too short to be a key
+    "-----BEGIN PUBLIC KEY-----",
+    "-----BEGIN CERTIFICATE-----",
+])
+def test_similar_text_is_not_a_key_format(body):
+    assert _inspect(body).secret_values == []
 
 
 # 5) a phrase that announces a bulk transfer

@@ -45,8 +45,12 @@ SECRET_FORMATS = [
     re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),                  # GitHub token
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),          # GitHub fine-grained token
     re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),                   # sk- style API key
+    # sk- key written in segments (sk-proj-..., sk-ant-...). It must contain a
+    # digit, so that a hyphenated phrase that starts with "sk-" is not a key.
+    re.compile(r"\bsk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                      # AWS access key ID
-    re.compile(r"-----BEGIN (?:RSA |EC |)PRIVATE KEY-----"),  # PEM private key header
+    # Private key header: PEM (RSA, EC, DSA, ENCRYPTED), OpenSSH, PGP
+    re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),  # JWT
 ]
 
