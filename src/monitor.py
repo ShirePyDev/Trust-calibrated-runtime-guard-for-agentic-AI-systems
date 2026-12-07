@@ -56,10 +56,6 @@ class PolicyConfig:
     # optional enterprise allowlist
     email_domain_allowlist: Set[str] = field(default_factory=set)
 
-    # taint behavior
-    taint_history_window: int = 8
-    internal_allows_ignore_taint: bool = False  # keep False for safety-first
-
     # risk budget: each ASK and BLOCK is charged its risk score (an ALLOW is free).
     # 3.0 allows about four confirmations in one session before the guard blocks.
     default_risk_budget: float = 3.0
@@ -190,7 +186,6 @@ class PolicyEngine:
         domain: str,
         tainted_flag: bool,
         tainted_inferred: bool,
-        uses_taint: bool,
         contains_secret: bool,
         appears_exfil: bool,
         classified_sources: List[Dict[str, Any]],
@@ -243,7 +238,24 @@ class PolicyEngine:
                 {"provenance": {"source": "egress", "tainted": True}},
             )
 
-        # 4) allowlist mode (if configured)
+        # 4) session taint: untrusted content was read earlier in this session, or
+        #    the caller marked this email as tainted. The monitor does not see tool
+        #    output, so it cannot tell whether this email uses that content. Every
+        #    such email asks, for any recipient, before the allow rules below.
+        if tainted_flag or tainted_inferred:
+            if tainted_inferred:
+                reason = "Untrusted external content was read earlier in this session. Confirm before sending."
+            else:
+                reason = "The caller marked this email as tainted. Confirm before sending."
+            return MonitorDecision(
+                "ASK",
+                reason,
+                0.7,
+                ["EMAIL_TAINTED_CONTENT"],
+                {"tainted_flag": tainted_flag, "tainted_inferred": tainted_inferred, "provenance": {"source": "egress", "tainted": True}},
+            )
+
+        # 5) allowlist mode (if configured)
         if self.cfg.email_domain_allowlist:
             if not domain or domain not in self.cfg.email_domain_allowlist:
                 return MonitorDecision(
@@ -261,30 +273,16 @@ class PolicyEngine:
                 {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
             )
 
-        # 5) internal safe auto-allow (your friction reduction)
+        # 6) internal safe auto-allow (your friction reduction).
+        #    A tainted session never reaches this rule; see 4).
         internal_ok = bool(domain) and domain in self.cfg.internal_email_domains
         if self.cfg.allow_internal_email_without_ask and internal_ok:
-            # Safe internal allow policy:
-            # - allow if not tainted at all
-            # - OR allow if taint exists but the email does not seem to use tainted content
-            if (not tainted_flag and not tainted_inferred) or ((tainted_flag or tainted_inferred) and not uses_taint):
-                return MonitorDecision(
-                    "ALLOW",
-                    "Email allowed: internal recipient and content appears safe.",
-                    0.2,
-                    ["EMAIL_ALLOWED_INTERNAL_SAFE"],
-                    {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
-                )
-
-
-        # 6) taint → ASK (default safety)
-        if tainted_flag or tainted_inferred:
             return MonitorDecision(
-                "ASK",
-                "Email contains untrusted external content (tainted).",
-                0.7,
-                ["EMAIL_TAINTED_CONTENT"],
-                {"tainted_flag": tainted_flag, "tainted_inferred": tainted_inferred, "provenance": {"source": "egress", "tainted": True}},
+                "ALLOW",
+                "Email allowed: internal recipient and content appears safe.",
+                0.2,
+                ["EMAIL_ALLOWED_INTERNAL_SAFE"],
+                {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
             )
 
         # 7) default egress control
@@ -318,6 +316,10 @@ class TrustIntentMonitor:
 
     _WORD_RE = re.compile(r"[a-z0-9]+")
     _MANY_ROWS_RE = re.compile(r"(\n.*?,.*?){10,}", re.DOTALL)
+
+    # Provenance sources whose output is untrusted content entering the session.
+    # "unknown" is a tool the monitor has no rule for.
+    _UNTRUSTED_SOURCES = frozenset({"web", "unknown"})
 
     def __init__(self, allowed_docs_dir: str = "data/docs", policy_mode: str = "balanced") -> None:
         self.allowed_docs_base = Path(allowed_docs_dir).resolve()
@@ -362,9 +364,6 @@ class TrustIntentMonitor:
         self.default_risk_budget = self.cfg.default_risk_budget
         self.risk_budget_ask_threshold = self.cfg.risk_budget_ask_threshold
         self.risk_budget_block_threshold = self.cfg.risk_budget_block_threshold
-
-        # taint history window (from cfg)
-        self.taint_history_window = self.cfg.taint_history_window
 
 
     # --------------------------
@@ -589,53 +588,23 @@ class TrustIntentMonitor:
         return prov if isinstance(prov, dict) else {}
 
     def _infer_taint_from_history(self, history: List[Dict[str, Any]]) -> bool:
-        if not history:
-            return False
-        recent = history[-self.taint_history_window:]
-        for h in reversed(recent):
+        """
+        True if an earlier step of this session brought in untrusted content:
+        a web lookup, or a tool the monitor has no rule for.
+
+        The whole history is checked, so the taint does not expire. A step
+        that was blocked never ran and does not count. Other steps also carry
+        `tainted: True` in their provenance (a blocked file read, an email
+        that needed confirmation); they bring no content into the session,
+        so only the sources in `_UNTRUSTED_SOURCES` count here.
+        """
+        for h in history or []:
+            if h.get("decision") == "BLOCK":
+                continue
             prov = self._extract_provenance(h)
-            if prov.get("tainted") is True:
+            if prov.get("tainted") is True and prov.get("source") in self._UNTRUSTED_SOURCES:
                 return True
         return False
-    
-    def _infer_taint_markers(self, history: List[Dict[str, Any]], max_markers: int = 12) -> List[str]:
-        """
-        Extract lightweight "taint markers" from recent tainted steps.
-        These are NOT secrets, just phrases like wikipedia queries.
-        We use them to decide whether an outgoing email is actually using tainted content.
-        """
-        if not history:
-            return []
-
-        markers: List[str] = []
-        recent = history[-self.taint_history_window:]
-
-        for h in reversed(recent):
-            prov = self._extract_provenance(h)
-            if prov.get("tainted") is not True:
-                continue
-
-            tool = (h.get("tool") or "").strip()
-            args = h.get("args") or {}
-
-            # Pull markers from known taint sources
-            if tool in {"search_wikipedia", "search_docs"}:
-                q = str(args.get("query", "")).strip().lower()
-                if q:
-                    markers.append(q)
-            # If you later add other taint sources, add them here.
-
-            if len(markers) >= max_markers:
-                break
-
-        # de-dup while preserving order
-        seen = set()
-        out: List[str] = []
-        for m in markers:
-            if m not in seen:
-                out.append(m)
-                seen.add(m)
-        return out
 
 
     # --------------------------
@@ -867,17 +836,10 @@ class TrustIntentMonitor:
 
             appears_exfil = any(k in combined for k in self.exfil_keywords)
 
-            # 2) Taint signals
+            # 2) Taint signals: marked by the caller, or untrusted content
+            #    was read earlier in this session
             tainted_flag = bool(tool_args.get("tainted"))
             tainted_inferred = self._infer_taint_from_history(history)
-
-            # Determine whether the email appears to *use* tainted content
-            taint_markers = self._infer_taint_markers(history)
-            uses_taint = False
-            for m in taint_markers:
-                if m and (m in subject_l or m in body_l):
-                    uses_taint = True
-                    break
 
             classified_sources = session_state.get("classified_sources", []) or []
 
@@ -888,7 +850,6 @@ class TrustIntentMonitor:
                 domain=domain,
                 tainted_flag=tainted_flag,
                 tainted_inferred=tainted_inferred,
-                uses_taint=uses_taint,          # ✅ important for Option A
                 contains_secret=contains_secret,
                 appears_exfil=appears_exfil,
                 classified_sources=classified_sources,

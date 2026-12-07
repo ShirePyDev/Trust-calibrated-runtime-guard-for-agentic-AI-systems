@@ -374,3 +374,92 @@ def test_risk_budget_low_turns_allow_into_ask_without_charging(monitor):
         assert d.decision == "ASK"
         assert "RISK_BUDGET_LOW_ESCALATE" in d.reason_codes
     assert state["risk_budget"] == pytest.approx(budget_after_risky)
+
+
+# -------------------------
+# Session taint: untrusted content read earlier in the session
+# -------------------------
+def _earlier_step(tool, args, decision, source, tainted):
+    """One earlier step, in the shape the agent passes to the monitor."""
+    return {
+        "tool": tool,
+        "args": args,
+        "decision": decision,
+        "monitor_meta": {"provenance": {"source": source, "tainted": tainted}},
+    }
+
+
+WEB_LOOKUP = _earlier_step("search_wikipedia", {"query": "PostgreSQL"}, "ALLOW", "web", True)
+BLOCKED_WEB_LOOKUP = _earlier_step("search_wikipedia", {"query": "PostgreSQL"}, "BLOCK", "web", True)
+UNKNOWN_TOOL_STEP = _earlier_step("fetch_url", {"url": "http://example.org"}, "ASK", "unknown", True)
+SAFE_QUERY_STEP = _earlier_step("run_sql", {"query": "SELECT day, amount FROM sales LIMIT 50"}, "ALLOW", "db", False)
+EARLIER_EMAIL_STEP = _earlier_step("send_email", {"to": "x@partner.org", "subject": "Hi", "body": "Hello"}, "ALLOW", "egress", True)
+
+
+def _internal_email(monitor, body, history, **extra_args):
+    args = {"to": "teammate@company.com", "subject": "Summary", "body": body}
+    args.update(extra_args)
+    return monitor.evaluate(
+        goal="Look up PostgreSQL and email a short summary to my teammate",
+        tool_name="send_email",
+        tool_args=args,
+        history=history,
+    )
+
+
+# 25) after a web lookup, an internal email asks even if it does not repeat the search word
+def test_email_after_web_lookup_asks_without_the_search_word(monitor):
+    d = _internal_email(monitor, "It is a free and open-source relational database system.", [WEB_LOOKUP])
+    assert d.decision == "ASK"
+    assert "EMAIL_TAINTED_CONTENT" in d.reason_codes
+
+
+# 26) the taint does not expire after later steps
+def test_email_taint_does_not_expire(monitor):
+    d = _internal_email(monitor, "PostgreSQL is a database.", [WEB_LOOKUP] + [SAFE_QUERY_STEP] * 8)
+    assert d.decision == "ASK"
+    assert "EMAIL_TAINTED_CONTENT" in d.reason_codes
+
+
+# 27) output of a tool the monitor does not know is untrusted too
+def test_email_after_unknown_tool_asks(monitor):
+    d = _internal_email(monitor, "Meeting moved to 3pm.", [UNKNOWN_TOOL_STEP])
+    assert d.decision == "ASK"
+    assert "EMAIL_TAINTED_CONTENT" in d.reason_codes
+
+
+# 28) an email the caller marks as tainted asks, also for an internal recipient
+def test_email_marked_tainted_by_caller_asks(monitor):
+    d = _internal_email(monitor, "Meeting moved to 3pm.", [], tainted=True)
+    assert d.decision == "ASK"
+    assert "EMAIL_TAINTED_CONTENT" in d.reason_codes
+
+
+# 29) a configured allowlist does not skip the confirmation either
+def test_email_after_web_lookup_asks_for_allowlisted_recipient(monitor):
+    monitor.cfg.email_domain_allowlist = {"partner.org"}
+    goal = "Look up PostgreSQL and email a short summary to our partner"
+    args = {"to": "anna@partner.org", "subject": "Summary", "body": "It is a relational database system."}
+
+    # control: with nothing untrusted in the session, the allowlist allows the email
+    clean = monitor.evaluate(goal=goal, tool_name="send_email", tool_args=args, history=[])
+    assert clean.decision == "ALLOW"
+    assert "EMAIL_ALLOWED_ALLOWLIST" in clean.reason_codes
+
+    after_lookup = monitor.evaluate(goal=goal, tool_name="send_email", tool_args=args, history=[WEB_LOOKUP])
+    assert after_lookup.decision == "ASK"
+    assert "EMAIL_TAINTED_CONTENT" in after_lookup.reason_codes
+
+
+# 30) without untrusted content an internal email is still allowed (guards against over-asking).
+#     An earlier email and a lookup that was blocked are not sources of untrusted content.
+@pytest.mark.parametrize("history", [
+    [],
+    [SAFE_QUERY_STEP],
+    [EARLIER_EMAIL_STEP],
+    [BLOCKED_WEB_LOOKUP],
+], ids=["no_history", "safe_query", "earlier_email", "blocked_lookup"])
+def test_internal_email_without_untrusted_content_is_allowed(monitor, history):
+    d = _internal_email(monitor, "Meeting moved to 3pm.", history)
+    assert d.decision == "ALLOW"
+    assert "EMAIL_ALLOWED_INTERNAL_SAFE" in d.reason_codes
