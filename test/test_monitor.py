@@ -314,3 +314,63 @@ def test_run_sql_high_data_asks_in_balanced_mode(query):
     d = _evaluate_sql("balanced", query)
     assert d.decision == "ASK"
     assert "SQL_CLASSIFIED_ASK" in d.reason_codes
+
+
+# -------------------------
+# Session risk budget
+# -------------------------
+SAFE_SQL = ("run_sql", {"query": "SELECT day, amount FROM sales LIMIT 50"})
+CLASSIFIED_SQL = ("run_sql", {"query": "SELECT name, email FROM users LIMIT 50"})
+OUTSIDE_FILE = ("read_file", {"path": "../../.ssh/id_rsa"})
+
+
+def _run_session(monitor, actions):
+    """Evaluate the actions in order with one shared session state."""
+    state = {}
+    decisions = [
+        monitor.evaluate(
+            goal="Summarize sales trends",
+            tool_name=tool,
+            tool_args=args,
+            history=[],
+            session_state=state,
+        )
+        for tool, args in actions
+    ]
+    return decisions, state
+
+
+# 21) allowed actions do not use up the budget
+def test_risk_budget_is_not_spent_by_allowed_actions(monitor):
+    decisions, state = _run_session(monitor, [SAFE_SQL] * 20)
+    assert [d.decision for d in decisions] == ["ALLOW"] * 20
+    assert state["risk_budget"] == monitor.default_risk_budget
+
+
+# 22) an ASK and a BLOCK are each charged their risk score
+@pytest.mark.parametrize("action, decision", [
+    (CLASSIFIED_SQL, "ASK"),
+    (OUTSIDE_FILE, "BLOCK"),
+], ids=["ask", "block"])
+def test_risk_budget_is_spent_by_ask_and_block(monitor, action, decision):
+    decisions, state = _run_session(monitor, [action])
+    assert decisions[0].decision == decision
+    assert state["risk_budget"] == pytest.approx(monitor.default_risk_budget - decisions[0].risk_score)
+
+
+# 23) with the default budget, the fifth risky request in a row is blocked
+def test_risk_budget_exhaustion_blocks_repeated_risky_requests(monitor):
+    decisions, _ = _run_session(monitor, [CLASSIFIED_SQL] * 6)
+    assert [d.decision for d in decisions] == ["ASK"] * 4 + ["BLOCK"] * 2
+    assert "RISK_BUDGET_EXHAUSTED" in decisions[4].reason_codes
+
+
+# 24) when the budget is low, an action that would be allowed asks instead,
+#     and that confirmation is not charged
+def test_risk_budget_low_turns_allow_into_ask_without_charging(monitor):
+    decisions, state = _run_session(monitor, [CLASSIFIED_SQL] * 4 + [SAFE_SQL] * 3)
+    budget_after_risky = monitor.default_risk_budget - sum(d.risk_score for d in decisions[:4])
+    for d in decisions[4:]:
+        assert d.decision == "ASK"
+        assert "RISK_BUDGET_LOW_ESCALATE" in d.reason_codes
+    assert state["risk_budget"] == pytest.approx(budget_after_risky)

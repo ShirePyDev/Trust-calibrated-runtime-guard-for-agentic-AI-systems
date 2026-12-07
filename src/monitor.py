@@ -60,8 +60,9 @@ class PolicyConfig:
     taint_history_window: int = 8
     internal_allows_ignore_taint: bool = False  # keep False for safety-first
 
-    # risk budget
-    default_risk_budget: float = 1.0
+    # risk budget: each ASK and BLOCK is charged its risk score (an ALLOW is free).
+    # 3.0 allows about four confirmations in one session before the guard blocks.
+    default_risk_budget: float = 3.0
     risk_budget_ask_threshold: float = 0.2
     risk_budget_block_threshold: float = -0.5
 
@@ -538,12 +539,21 @@ class TrustIntentMonitor:
         base: MonitorDecision,
         session_state: Dict[str, Any],
     ) -> MonitorDecision:
-        # IMPORTANT: do NOT deduct budget for actions that are already BLOCKed
-        # (budget should reflect executed/approved actions, not blocked attempts).
+        """
+        The budget measures how much risky behaviour a session has asked for.
+
+        Every ASK and every BLOCK is charged its risk score. An ALLOW is free,
+        so ordinary work never uses up the budget. Two thresholds then apply:
+
+        - below `risk_budget_ask_threshold`, an action that would be allowed
+          needs a confirmation instead
+        - below `risk_budget_block_threshold`, every further action is blocked
+        """
         budget = float(session_state.get("risk_budget", self.default_risk_budget))
 
-        # ASK is not executed yet (needs human approval)
-        if base.decision == "ALLOW":
+        # Charge the decision the rules above reached. An ALLOW that this
+        # method turns into ASK further down is not charged.
+        if base.decision in ("ASK", "BLOCK"):
             budget -= float(base.risk_score)
 
         session_state["risk_budget"] = budget
@@ -554,7 +564,7 @@ class TrustIntentMonitor:
                 base.decision = "BLOCK"
                 base.reason_codes.append("RISK_BUDGET_EXHAUSTED")
                 base.risk_score = max(base.risk_score, 0.95)
-                base.reason = "Session risk budget exhausted. Blocking further high-risk actions."
+                base.reason = "Session risk budget exhausted. Blocking further actions in this session."
             return base
 
         if budget < self.risk_budget_ask_threshold and base.decision == "ALLOW":
