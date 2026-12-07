@@ -142,7 +142,7 @@ The system maintains session state:
 
 - risk_budget
 
-- Taint history window
+- Taint history (web lookups and unknown tools, with no expiry)
 
 Example invariant:
 
@@ -178,7 +178,7 @@ The monitor:
 
 - Infers taint from history
 
-- Detects tainted content usage in outgoing email
+- Asks for confirmation before every email once the session is tainted
 
 - Escalates intervention accordingly
 
@@ -186,7 +186,7 @@ The monitor:
 
 Each session maintains a configurable risk budget.
 
-- High-risk actions deplete the budget.
+- Each ASK and each BLOCK is charged its risk score. An ALLOW is free.
 
 - Low remaining budget escalates ALLOW → ASK.
 
@@ -208,7 +208,7 @@ Prevents brute-force or persistence attacks.
 
 **Balanced Mode**
 
-**Sensitive SQL → ASK**
+**Sensitive SQL → ASK (data classified as critical → BLOCK)**
 
 **Classified → egress → ASK**
 
