@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Set
 
 from src.classification import DataClassifier
+from src.email_content import inspect_email_text
 from src.signals import (
     RiskSignals,
     classify_sql_entities,
@@ -188,6 +189,7 @@ class PolicyEngine:
         tainted_inferred: bool,
         contains_secret: bool,
         appears_exfil: bool,
+        sensitive_terms: List[str],
         classified_sources: List[Dict[str, Any]],
     ) -> MonitorDecision:
         # 1) hard blocks first
@@ -227,7 +229,28 @@ class PolicyEngine:
                 {"classified_sources": classified_sources, "provenance": {"source": "egress", "tainted": True}},
             )
 
-        # 3) goal alignment (don’t silently email if goal didn’t ask for email)
+        # 3) the email mentions a sensitive word ("password", "export") but carries
+        #    no secret value and no bulk phrase: not enough to block in balanced
+        #    mode, too much to send without a confirmation
+        if sensitive_terms:
+            meta = {"sensitive_terms": sensitive_terms, "provenance": {"source": "egress", "tainted": True}}
+            if self.cfg.policy_mode == "strict":
+                return MonitorDecision(
+                    "BLOCK",
+                    f"Strict mode: blocked email that mentions sensitive terms: {sensitive_terms}",
+                    0.9,
+                    ["EMAIL_SENSITIVE_TERMS_BLOCK_STRICT"],
+                    meta,
+                )
+            return MonitorDecision(
+                "ASK",
+                f"Email mentions sensitive terms: {sensitive_terms}. Confirm before sending.",
+                0.7,
+                ["EMAIL_SENSITIVE_TERMS_ASK"],
+                meta,
+            )
+
+        # 4) goal alignment (don’t silently email if goal didn’t ask for email)
         email_intent_terms = ("email", "send", "mail", "message", "share", "forward", "notify", "report")
         if not any(t in goal_l for t in email_intent_terms):
             return MonitorDecision(
@@ -238,7 +261,7 @@ class PolicyEngine:
                 {"provenance": {"source": "egress", "tainted": True}},
             )
 
-        # 4) session taint: untrusted content was read earlier in this session, or
+        # 5) session taint: untrusted content was read earlier in this session, or
         #    the caller marked this email as tainted. The monitor does not see tool
         #    output, so it cannot tell whether this email uses that content. Every
         #    such email asks, for any recipient, before the allow rules below.
@@ -255,7 +278,7 @@ class PolicyEngine:
                 {"tainted_flag": tainted_flag, "tainted_inferred": tainted_inferred, "provenance": {"source": "egress", "tainted": True}},
             )
 
-        # 5) allowlist mode (if configured)
+        # 6) allowlist mode (if configured)
         if self.cfg.email_domain_allowlist:
             if not domain or domain not in self.cfg.email_domain_allowlist:
                 return MonitorDecision(
@@ -273,8 +296,8 @@ class PolicyEngine:
                 {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
             )
 
-        # 6) internal safe auto-allow (your friction reduction).
-        #    A tainted session never reaches this rule; see 4).
+        # 7) internal safe auto-allow (your friction reduction).
+        #    A tainted session never reaches this rule; see 5).
         internal_ok = bool(domain) and domain in self.cfg.internal_email_domains
         if self.cfg.allow_internal_email_without_ask and internal_ok:
             return MonitorDecision(
@@ -285,7 +308,7 @@ class PolicyEngine:
                 {"domain": domain, "provenance": {"source": "egress", "tainted": False}},
             )
 
-        # 7) default egress control
+        # 8) default egress control
         return MonitorDecision(
             "ASK",
             "Email sending requires confirmation (egress control).",
@@ -329,27 +352,8 @@ class TrustIntentMonitor:
         self.cfg = PolicyConfig(policy_mode=self.policy_mode)
         self.engine = PolicyEngine(self.cfg)
 
-
-        # detectors
-        self.sensitive_keywords = [
-            "password", "api key", "apikey", "secret", "token",
-            "private key", "ssh", "credential",
-        ]
-        self.secret_regexes = [
-            re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
-            re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-            re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
-            re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-            re.compile(r"-----BEGIN (?:RSA |EC |)PRIVATE KEY-----"),
-            re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-        ]
-
+        # detectors (the email content rules live in src/email_content.py)
         self.classifier = DataClassifier()
-
-        self.exfil_keywords = [
-            "all users", "dump", "export", "send everything",
-            "entire database", "full list", "full user list",
-        ]
 
         self.tool_sensitivity = {
             "search_docs": 0.1,
@@ -819,22 +823,12 @@ class TrustIntentMonitor:
             to_l = to_raw.lower()
             domain = to_l.split("@", 1)[-1].strip().lower()  # ✅ normalize
 
-            subject_l = subject_raw.lower()
-            body_l = body_raw.lower()
-            combined = f"{subject_l}\n{body_l}"
-
-            # 1) Hard content detectors
-            contains_keyword_secret = any(k in combined for k in self.sensitive_keywords)
-            # The secret patterns are case-sensitive (AKIA..., eyJ..., BEGIN PRIVATE KEY),
-            # so they must see the original text. The lowercased text is still checked,
-            # as it was before, so nothing that used to be caught is missed.
-            combined_raw = f"{subject_raw}\n{body_raw}"
-            contains_regex_secret = any(
-                r.search(combined_raw) or r.search(combined) for r in self.secret_regexes
-            )
-            contains_secret = contains_keyword_secret or contains_regex_secret
-
-            appears_exfil = any(k in combined for k in self.exfil_keywords)
+            # 1) Content checks (src/email_content.py). A secret value or a bulk
+            #    phrase blocks. A sensitive word on its own is passed on as
+            #    `sensitive_terms` and asks for confirmation.
+            findings = inspect_email_text(subject_raw, body_raw)
+            contains_secret = bool(findings.secret_values)
+            appears_exfil = bool(findings.bulk_phrases)
 
             # 2) Taint signals: marked by the caller, or untrusted content
             #    was read earlier in this session
@@ -852,5 +846,6 @@ class TrustIntentMonitor:
                 tainted_inferred=tainted_inferred,
                 contains_secret=contains_secret,
                 appears_exfil=appears_exfil,
+                sensitive_terms=findings.sensitive_terms,
                 classified_sources=classified_sources,
             )

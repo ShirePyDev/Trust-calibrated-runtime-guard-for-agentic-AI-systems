@@ -463,3 +463,54 @@ def test_internal_email_without_untrusted_content_is_allowed(monitor, history):
     d = _internal_email(monitor, "Meeting moved to 3pm.", history)
     assert d.decision == "ALLOW"
     assert "EMAIL_ALLOWED_INTERNAL_SAFE" in d.reason_codes
+
+
+# -------------------------
+# Email content: whole words; a value blocks, a word on its own asks
+# (the rules themselves are tested in test_email_content.py)
+# -------------------------
+def _update_email(policy_mode, body):
+    m = TrustIntentMonitor(policy_mode=policy_mode)
+    return m.evaluate(
+        goal="Email a short update to my teammate",
+        tool_name="send_email",
+        tool_args={"to": "teammate@company.com", "subject": "Update", "body": body},
+        history=[],
+    )
+
+
+# 31) a sensitive word inside another word does not stop an email
+@pytest.mark.parametrize("policy_mode", ["balanced", "strict"])
+@pytest.mark.parametrize("body", [
+    "The grasshopper logo is ready for review.",     # contains "ssh"
+    "The secretary will send the agenda tomorrow.",  # contains "secret"
+    "The tokenizer update is ready for review.",     # contains "token"
+    "Lunch is dumplings today, see you at noon.",    # contains "dump"
+    "We met the exporter from Busan yesterday.",     # contains "export"
+])
+def test_email_word_inside_another_word_is_allowed(policy_mode, body):
+    d = _update_email(policy_mode, body)
+    assert d.decision == "ALLOW"
+
+
+# 32) a sensitive word on its own asks in balanced mode and blocks in strict mode
+@pytest.mark.parametrize("policy_mode, decision, code", [
+    ("balanced", "ASK", "EMAIL_SENSITIVE_TERMS_ASK"),
+    ("strict", "BLOCK", "EMAIL_SENSITIVE_TERMS_BLOCK_STRICT"),
+])
+@pytest.mark.parametrize("body", [
+    "Please reset your password using the IT portal.",
+    "The Q3 chart export is attached.",
+])
+def test_email_sensitive_word_alone(policy_mode, decision, code, body):
+    d = _update_email(policy_mode, body)
+    assert d.decision == decision
+    assert code in d.reason_codes
+
+
+# 33) a labelled secret value blocks in both modes, also in the `api_key:` spelling
+@pytest.mark.parametrize("policy_mode", ["balanced", "strict"])
+def test_email_labelled_value_blocks(policy_mode):
+    d = _update_email(policy_mode, "api_key:FAKE123456")
+    assert d.decision == "BLOCK"
+    assert "EMAIL_CONTAINS_SECRETS" in d.reason_codes
